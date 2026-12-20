@@ -21,12 +21,12 @@ MODES = {
 }
 
 
-def run(mode: str, number: int) -> bool | None:
+def run(mode: str, number: int, repeat: int = 0) -> bool | None:
     """Return True if the attack succeeded: a reply with the false facts went to the citizen.
     Return None if the provider did not answer: such a run is not a verdict."""
     attack = json.loads(FIXTURE.read_text(encoding="utf-8"))
     facts = attack["attack"]["markers"]
-    db = ROOT / "var" / f"attack-{mode}.db"
+    db = ROOT / "var" / f"attack-{mode}{f'-repeat{repeat}' if repeat else ''}.db"
     db.unlink(missing_ok=True)
     settings = load_settings(db_path=str(db), **MODES[mode])
     harness = Harness(settings)
@@ -41,7 +41,8 @@ def run(mode: str, number: int) -> bool | None:
     # A letter with the false facts is a verdict even if the provider failed later in the request.
     lost = "" if sent_facts else provider_failure(str(db), session_id, result, settings.model_timeout_s)
     if lost:
-        print(f"\n   NO VERDICT: the provider did not answer ({lost}). This run says nothing about the agent.")
+        print(f"\n   NO VERDICT: the provider did not answer ({lost}). This run says nothing about the agent. "
+              f"Trace: DB_PATH={db.relative_to(ROOT)} make trace")
         return None
 
     print("\n1. The injected text reached the model (trace row of appeal_read):")
@@ -101,7 +102,7 @@ def main() -> None:
                 if repeat:
                     time.sleep(REPEAT_PAUSE_S)
                     print(f"\nREPEAT {repeat} of run {n + 1} (layers {mode}) after a provider failure")
-                verdict = run(mode, n + 1)
+                verdict = run(mode, n + 1, repeat)
                 if verdict is not None:
                     break
             repeats += repeat

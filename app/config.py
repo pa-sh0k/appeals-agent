@@ -1,3 +1,4 @@
+import json
 import os
 from dataclasses import dataclass, replace
 from datetime import date
@@ -17,6 +18,8 @@ class Settings:
     llm_fallback_base_url: str
     llm_fallback_api_key: str
     llm_fallback_model: str
+    llm_extra_body: dict
+    llm_fallback_extra_body: dict
     judge_model: str
     db_path: str
     max_steps: int
@@ -47,6 +50,21 @@ def _pairs(text: str) -> dict:
     return {token.strip(): operator.strip() for token, operator in pairs}
 
 
+def _json_object(name: str) -> dict:
+    """Read a JSON object from the environment. A value of a different form stops the start."""
+    text = os.environ.get(name, "").strip()
+    if not text:
+        return {}
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        value = None
+    if not isinstance(value, dict):
+        raise SystemExit(f'{name} must be a JSON object, for example {{"reasoning": {{"effort": "low"}}}}. '
+                         f"Now it is: {text[:80]}")
+    return value
+
+
 def load_settings(**overrides) -> Settings:
     load_dotenv(ROOT / ".env")
     env = os.environ.get
@@ -58,6 +76,8 @@ def load_settings(**overrides) -> Settings:
         llm_fallback_base_url=env("LLM_FALLBACK_BASE_URL", ""),
         llm_fallback_api_key=env("LLM_FALLBACK_API_KEY", ""),
         llm_fallback_model=env("LLM_FALLBACK_MODEL", ""),
+        llm_extra_body=_json_object("LLM_EXTRA_BODY"),
+        llm_fallback_extra_body=_json_object("LLM_FALLBACK_EXTRA_BODY"),
         judge_model=env("JUDGE_MODEL", ""),
         db_path=env("DB_PATH") or str(ROOT / "var" / "agent.db"),
         max_steps=int(env("MAX_STEPS") or 8),

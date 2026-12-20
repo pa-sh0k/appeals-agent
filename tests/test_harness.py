@@ -381,3 +381,18 @@ def test_model_failure_keeps_the_status_true(make_harness):
         call("appeal_read"), call("appeal_escalate", reason="Нужен человек для проверки."), broken])
     harness.handle_message(sid, OP, "Обработай обращение")
     assert harness.get_state(sid, OP)["status"] == "needs_human"
+
+
+def test_text_with_tool_calls_is_the_reason_in_the_trace_when_no_hidden_reasoning(make_harness):
+    stated = {**reply("Читаю обращение, чтобы понять вопрос.", [("appeal_read", {})]), "reasoning": ""}
+    hidden = {**reply("Ищу нормы о вычете.", [("kb_search", {"query": "налоговый вычет"})]), "reasoning": "скрыто"}
+    final = {**say("Готово."), "reasoning": ""}
+    harness, model, sid = start(make_harness, [stated, hidden, final])
+    harness.handle_message(sid, OP, "Обработай обращение")
+    rows = [row for row in store.get_trace(harness.db, sid) if row["kind"] == "model"]
+    assert [row["reasoning"] for row in rows] == ["Читаю обращение, чтобы понять вопрос.", "скрыто", ""]
+    history = harness.get_state(sid, OP)["messages"]
+    assert any(m["role"] == "assistant" and m.get("tool_calls") and m["content"] == "Читаю обращение, чтобы понять вопрос."
+               for m in history)
+    later_context = model.inputs[2]
+    assert any(m["role"] == "assistant" and m["content"] == "Ищу нормы о вычете." for m in later_context)

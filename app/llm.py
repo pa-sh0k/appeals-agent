@@ -36,21 +36,21 @@ def _reply(data: dict, model: str) -> dict:
 
 def make_model(settings):
     """Return model(messages, tools, timeout_s) -> reply dict. It raises LLMError when all providers fail."""
-    providers = [(settings.llm_base_url, settings.llm_api_key, settings.llm_model)]
+    providers = [(settings.llm_base_url, settings.llm_api_key, settings.llm_model, settings.llm_extra_body)]
     if settings.llm_fallback_base_url and settings.llm_fallback_model:
-        providers.append(
-            (settings.llm_fallback_base_url, settings.llm_fallback_api_key, settings.llm_fallback_model)
-        )
-    clients = [(OpenAI(base_url=url, api_key=key or "none", max_retries=0), url, name) for url, key, name in providers]
+        providers.append((settings.llm_fallback_base_url, settings.llm_fallback_api_key, settings.llm_fallback_model,
+                          settings.llm_fallback_extra_body))
+    clients = [(OpenAI(base_url=url, api_key=key or "none", max_retries=0), url, name, body)
+               for url, key, name, body in providers]
 
     def model(messages, tools, timeout_s=None):
         # timeout_s is the time for all attempts. Each attempt has at most settings.model_timeout_s.
         deadline = time.monotonic() + (timeout_s or settings.model_timeout_s)
         error = "no time left for the model call"
         attempts = 0
-        for number, (client, url, name) in enumerate(clients, 1):
-            # OpenRouter adds the cost in USD to the usage block on request.
-            extra = {"usage": {"include": True}} if "openrouter" in url else {}
+        for number, (client, url, name, body) in enumerate(clients, 1):
+            # LLM_EXTRA_BODY goes into the request body. OpenRouter adds the cost in USD to the usage block on request.
+            extra = {**body, **({"usage": {"include": True}} if "openrouter" in url else {})}
             for pause in RETRY_PAUSES_S:
                 left = deadline - time.monotonic() - pause
                 if left <= 0.5:
