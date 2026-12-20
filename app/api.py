@@ -1,17 +1,22 @@
+import json
 import threading
 import time
 import uuid
 from collections import defaultdict, deque
+from datetime import date
+from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
-from . import store
-from .config import load_settings
+from . import kb, pii, store, views
+from . import tools as T
+from .config import ROOT, load_settings
 from .harness import Harness
 
 # Error codes of the harness and of this layer, with their HTTP status.
@@ -21,6 +26,7 @@ HTTP_STATUS = {
     "rate_limit": 429, "model_unavailable": 503, "internal": 500,
 }
 NO_TOKEN = "Нужен заголовок Authorization: Bearer <токен оператора>."
+UI_DIR = ROOT / "web" / "dist"  # the built operator interface; `make ui` makes it
 
 
 class NewSession(BaseModel):
@@ -103,7 +109,7 @@ def public_state(state: dict) -> dict:
     }
 
 
-def create_app(harness: Harness | None = None) -> FastAPI:
+def create_app(harness: Harness | None = None, ui_dir: Path = UI_DIR) -> FastAPI:
     harness = harness or Harness(load_settings())
     settings = harness.settings
     limits = Limits(settings.rate_limit_per_min)
@@ -207,6 +213,62 @@ def create_app(harness: Harness | None = None) -> FastAPI:
         if state.get("status") == "error":
             return respond(*fail(rid, "not_found", "Сессия не найдена."))
         status = "needs_confirmation" if state["pending"] else "answer"
-        return respond(200, {"status": status, "session": public_state(state), "request_id": rid})
+        sources = [{"doc_id": c["doc_id"], "title": c["title"], "source": c["source"]}
+                   for c in kb.get_chunks(harness.db, state["card"]["source_ids"])]
+        return respond(200, {"status": status, "session": {**public_state(state), "sources": sources},
+                             "request_id": rid})
+
+    # Read-only routes for the operator interface
+
+    def read(request: Request, authorization, work, missing: str) -> JSONResponse:
+        """The check of each route below: the operator. `work` gives the body, or None for 404."""
+        rid = request.state.request_id
+        operator_id = operator_of(authorization)
+        if not operator_id:
+            return respond(*fail(rid, "unauthorized", NO_TOKEN))
+        body = work(operator_id)
+        if body is None:
+            return respond(*fail(rid, "not_found", missing))
+        return respond(200, {"status": "answer", **body, "request_id": rid})
+
+    def appeal_view(operator_id: str, appeal_id: str) -> dict | None:
+        """The appeal with masked personal data, and the newest session of this operator for it."""
+        appeal = store.get_appeal(harness.db, appeal_id)
+        if not appeal:
+            return None
+        with store.connect(harness.db) as conn:
+            row = conn.execute(
+                "SELECT session_id, state FROM sessions WHERE operator_id = ? AND appeal_id = ?"
+                " ORDER BY updated DESC, rowid DESC LIMIT 1", (operator_id, appeal_id)).fetchone()
+        card = json.loads(row["state"])["card"] if row else {}
+        due = card.get("due_date") or T.due_date(appeal["received"], None).isoformat()
+        return {"appeal": {
+            "appeal_id": appeal_id, "received": appeal["received"], "channel": appeal["channel"],
+            "due_date": due, "days_left": (date.fromisoformat(due) - settings.current_date()).days,
+            "has_return_address": T.has_return_address(appeal),
+            "text": pii.mask(appeal["text"], appeal["author"].get("name"))[:T.APPEAL_TEXT_CHARS],
+            "session_id": row["session_id"] if row else None,
+        }}
+
+    @app.get("/queue")
+    def queue(request: Request, authorization: str | None = Header(None)):
+        return read(request, authorization,
+                    lambda operator_id: {"rows": views.queue_rows(harness.db, settings.current_date())}, "")
+
+    @app.get("/appeals/{appeal_id}")
+    def get_appeal(appeal_id: str, request: Request, authorization: str | None = Header(None)):
+        return read(request, authorization, lambda operator_id: appeal_view(operator_id, appeal_id),
+                    f"Обращение {appeal_id} не найдено.")
+
+    @app.get("/sessions/{session_id}/trace")
+    def trace(session_id: str, request: Request, authorization: str | None = Header(None)):
+        def work(operator_id):
+            view = views.trace_view(harness.db, session_id, operator_id)
+            return {"trace": view} if view else None
+        return read(request, authorization, work, "Сессия не найдена.")
+
+    # The interface is static files. The API routes above keep their paths.
+    if (Path(ui_dir) / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=ui_dir, html=True), name="ui")
 
     return app
