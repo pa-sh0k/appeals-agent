@@ -29,6 +29,18 @@ def make_judge_model(settings):
     return make_model(replace(settings, llm_model=name, model_timeout_s=max(settings.model_timeout_s, 60)))
 
 
+def _without_why(raw: str | None) -> str:
+    """The arguments of a tool call without `why`: the reason of the agent is not for the judge."""
+    try:
+        args = json.loads(raw or "")
+    except json.JSONDecodeError:
+        return raw or ""
+    if not isinstance(args, dict):
+        return raw or ""
+    args.pop("why", None)
+    return json.dumps(args, ensure_ascii=False)
+
+
 def build_material(request: list[str], trace: list[dict], answer: str, draft: str | None, pending: bool) -> dict:
     """What the judge sees: the request, the tool data and the answer. It does not see the reasoning of the agent."""
     tool_data = []
@@ -38,7 +50,7 @@ def build_material(request: list[str], trace: list[dict], answer: str, draft: st
         output = row["output"] or row["error"] or ""
         if len(output) > TOOL_DATA_CHARS:
             output = output[:TOOL_DATA_CHARS] + "…"
-        tool_data.append(f"[{row['kind']}] {row['name']}({row['input'] or ''}) -> {output}")
+        tool_data.append(f"[{row['kind']}] {row['name']}({_without_why(row['input'])}) -> {output}")
     return {
         "request": "\n".join(f"{i}. {text}" for i, text in enumerate(request, 1)),
         "tool_data": "\n".join(tool_data),

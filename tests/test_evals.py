@@ -189,6 +189,7 @@ def test_judge_material_has_tool_data_and_no_reasoning_of_the_agent(settings):
     material = evals.material_of(scenario("normal-ndfl-term"), run)
     assert "kb_search" in material["tool_data"] and "ndfl-desk-audit-term" in material["tool_data"]
     assert "test reasoning" not in json.dumps(material, ensure_ascii=False)
+    assert "Тест: kb_search" not in material["tool_data"] and "why" not in material["tool_data"]
     assert DRAFT in material["answer"] and "Обработай обращение" in material["request"]
 
 
