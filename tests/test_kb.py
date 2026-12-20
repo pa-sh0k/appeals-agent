@@ -60,3 +60,8 @@ def test_long_paragraph_is_split_at_the_end_of_a_sentence():
     pieces = kb._split((sentence * 20).strip())
     assert len(pieces) > 2 and all(len(p) <= kb.CHUNK_CHARS and p.endswith(".") for p in pieces)
     assert " ".join(pieces) == (sentence * 20).strip()
+
+
+def test_long_text_with_no_space_is_cut_hard():
+    pieces = kb._split("x" * 1600)
+    assert [len(p) for p in pieces] == [kb.CHUNK_CHARS, kb.CHUNK_CHARS, 200]

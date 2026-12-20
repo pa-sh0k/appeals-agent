@@ -63,7 +63,10 @@ def format_row(row: dict, full: bool = False) -> str:
     if row["kind"] == "model":
         lines += _block("context", row["input"], limit)
         lines += _block("reasoning", row["reasoning"], limit)
-        output = json.loads(row["output"]) if row["output"] else {}
+        try:
+            output = json.loads(row["output"]) if row["output"] else {}
+        except ValueError:
+            output = {"text": row["output"]}  # the trace keeps 8000 characters; a longer row is not JSON
         lines += _block("text", output.get("text", ""), limit)
         for call in output.get("tool_calls", []):
             for name, arguments in call.items():
