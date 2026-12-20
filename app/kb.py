@@ -40,10 +40,24 @@ def _front_matter(raw: str) -> tuple[dict, str]:
     return meta, body.strip()
 
 
+def _split(paragraph: str) -> list[str]:
+    """Cut a long paragraph at the end of a sentence or a clause, so each piece fits in one chunk."""
+    pieces = []
+    while len(paragraph) > CHUNK_CHARS:
+        cut = max(paragraph.rfind(". ", 0, CHUNK_CHARS), paragraph.rfind("; ", 0, CHUNK_CHARS))
+        if cut < CHUNK_CHARS // 2:
+            cut = paragraph.rfind(", ", 0, CHUNK_CHARS)
+        if cut < CHUNK_CHARS // 2:
+            cut = paragraph.rfind(" ", 0, CHUNK_CHARS)
+        pieces.append(paragraph[:cut + 1].strip())
+        paragraph = paragraph[cut + 1:].strip()
+    return pieces + [paragraph]
+
+
 def _pack(paragraphs: list[str]) -> list[str]:
     """Join paragraphs into chunks of up to CHUNK_CHARS characters."""
     chunks, current = [], ""
-    for p in paragraphs:
+    for p in [piece for paragraph in paragraphs for piece in _split(paragraph)]:
         if current and len(current) + len(p) + 1 > CHUNK_CHARS:
             chunks.append(current)
             current = ""
