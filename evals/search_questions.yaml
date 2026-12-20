@@ -1,0 +1,80 @@
+# Search check: 25 questions with the documents that must be in the top 5 of kb_search.
+# The questions use other words than the titles of the documents, as citizens and the model write them.
+# category: the category of the appeal (the search boosts it), or null for a search with no category.
+
+questions:
+  - q: Сколько времени проверяют декларацию 3-НДФЛ после подачи
+    category: ndfl
+    expected: [ndfl-desk-audit-term]
+  - q: максимальная сумма вычета при покупке квартиры
+    category: ndfl
+    expected: [ndfl-property-deduction]
+  - q: вернуть часть денег за лечение зубов и лекарства
+    category: ndfl
+    expected: [ndfl-social-deduction]
+  - q: до какого числа подать декларацию о доходах от сдачи квартиры
+    category: ndfl
+    expected: [ndfl-declaration-deadline]
+  - q: пришло уведомление на налог за машину, которую давно продал
+    category: property_tax
+    expected: [property-tax-sold-object]
+  - q: пенсионер не хочет платить налог на квартиру, положена ли льгота
+    category: property_tax
+    expected: [property-tax-relief]
+  - q: до какой даты платить налог на дом и землю по уведомлению
+    category: property_tax
+    expected: [property-tax-notice]
+  - q: откуда минус на едином налоговом счёте
+    category: debt
+    expected: [debt-single-account]
+  - q: как считают пени за каждый день просрочки
+    category: debt
+    expected: [debt-penalties]
+  - q: нет денег сразу заплатить налог, можно ли платить частями
+    category: debt
+    expected: [debt-deferral]
+  - q: как вернуть лишние деньги с налогового счёта на карту
+    category: refund
+    expected: [refund-positive-balance]
+  - q: какой максимальный доход у самозанятого в год
+    category: business_tax
+    expected: [business-tax-npd]
+  - q: какие документы нужны, чтобы открыть ИП
+    category: registration
+    expected: [registration-ip]
+  - q: вышла замуж и сменила фамилию, что будет с ИНН
+    category: registration
+    expected: [registration-inn-change]
+  - q: можно ли отправить декларацию почтой, а не нести в инспекцию
+    category: reporting
+    expected: [reporting-how-to-file]
+  - q: продавец не дал чек и сказал, что касса сломана
+    category: kkt
+    expected: [kkt-receipt]
+  - q: работодатель платит зарплату в конверте, куда сообщить
+    category: control
+    expected: [control-violation-report]
+  - q: потеряла пароль от личного кабинета на сайте налоговой
+    category: e_services
+    expected: [e-services-personal-account]
+  - q: получить сведения о регистрации брака из реестра
+    category: zags
+    expected: [zags-records]
+  - q: не согласен с решением инспекции, куда подать жалобу
+    category: complaint
+    expected: [complaint-appeal-procedure]
+  - q: списать долги без суда через МФЦ
+    category: bankruptcy
+    expected: [bankruptcy-out-of-court]
+  - q: в налоговую прислали вопрос о пенсии, куда его перешлют
+    category: outside_fns
+    expected: [outside-fns-forwarding, 59-fz-st8-2]
+  - q: за сколько дней госорган обязан ответить на письменное обращение
+    category: null
+    expected: [59-fz-st12-1]
+  - q: дают ли ответ, если в письме не указан обратный адрес
+    category: null
+    expected: [59-fz-st11-1]
+  - q: можно ли разглашать сведения из обращения гражданина
+    category: null
+    expected: [59-fz-st6-2]

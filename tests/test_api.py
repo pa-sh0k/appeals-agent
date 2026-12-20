@@ -112,6 +112,17 @@ def test_action_waits_for_the_confirm_request(make_client):
     assert done.json()["session_status"] == "done" and len(store.get_outbox(db)) == 1
 
 
+def test_reason_for_a_step_is_not_in_the_dialogue(make_client):
+    step = {**reply(content="Читаю обращение, чтобы узнать тему.", calls=[("appeal_read", {})]), "reasoning": ""}
+    client, _ = make_client([step, say("Готово.")])
+    sid = new_session(client)
+    assert client.post(f"/sessions/{sid}/messages", json={"text": "Начни"}, headers=OP1).status_code == 200
+    session = client.get(f"/sessions/{sid}", headers=OP1).json()["session"]
+    assert [m["text"] for m in session["history"]] == ["Начни", "Готово."]
+    trace = client.get(f"/sessions/{sid}/trace", headers=OP1).json()["trace"]["rows"]
+    assert any(row["reasoning"] == "Читаю обращение, чтобы узнать тему." for row in trace)
+
+
 def test_wrong_action_id_gives_409_and_nothing_runs(make_client):
     client, _ = make_client(NORMAL_SCRIPT)
     sid, _ = to_pending(client)
@@ -306,12 +317,3 @@ def test_restart_in_the_middle_of_a_step_closes_the_open_call(make_client, api_s
     results = [m["tool_call_id"] for m in sent if m["role"] == "tool"]
     assert calls == results
     assert "прерван сбоем" in [m for m in sent if m["role"] == "tool"][0]["content"]
-
-
-def test_history_for_the_operator_has_no_step_reasons(make_client):
-    stated = reply("Читаю обращение, чтобы понять вопрос.", [("appeal_read", {})])
-    client, _ = make_client([stated, say("Готово.")])
-    sid = new_session(client)
-    assert client.post(f"/sessions/{sid}/messages", json={"text": "Обработай обращение"}, headers=OP1).status_code == 200
-    history = client.get(f"/sessions/{sid}", headers=OP1).json()["session"]["history"]
-    assert [m["text"] for m in history] == ["Обработай обращение", "Готово."]

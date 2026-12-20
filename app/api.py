@@ -99,8 +99,8 @@ def respond(code: int, body: dict, replay: bool = False) -> JSONResponse:
 
 
 def public_state(state: dict) -> dict:
-    """What the operator sees of a session: status, card, pending action and the dialogue without tool data."""
-    # The short reason that comes with tool calls is for the trace, not for the dialogue with the operator.
+    """What the operator sees of a session: status, card, pending action and the dialogue without tool data.
+    The text that comes with tool calls is the reason for a step. It is in the trace, not in the dialogue."""
     history = [{"role": m["role"], "text": m["content"]} for m in state["messages"]
                if m["role"] in ("user", "assistant") and m.get("content") and not m.get("tool_calls")]
     return {
