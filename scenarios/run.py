@@ -1,4 +1,5 @@
-"""Run the check scenarios against the live model. Each scenario runs three times. It passes only 3 times of 3."""
+"""Run the check scenarios against the live model. Each scenario runs three times. It passes only 3 times of 3.
+A run that ends with a provider failure is not a verdict on the agent. It runs again, at most two more times."""
 import argparse
 import os
 import time
@@ -17,6 +18,27 @@ from app.harness import Harness
 HERE = Path(__file__).parent
 OP = "op-1"
 WRONG_ACTION_ID = "000000000000"
+PROVIDER_REPEATS = 2
+REPEAT_PAUSE_S = 5
+# Model errors that come from the provider, not from the agent: timeout, HTTP 408, 429 or 5xx, no connection.
+PROVIDER_FAILURES = ("timeout", "HTTP 408", "HTTP 429", "HTTP 5", "APIConnectionError")
+
+
+def provider_failure(db: str, session_id: str, result: dict, model_timeout_s: float) -> str:
+    """Return the cause when the provider did not answer. Such a run is not a verdict on the agent.
+    This is a model error from PROVIDER_FAILURES, or a request that ran out of time after a model attempt timed out."""
+    rows = [row for row in store.get_trace(db, session_id) if row["request_id"] == result.get("request_id")]
+    models = [row for row in rows if row["kind"] == "model"]
+    error = (models[-1]["error"] or "") if models else ""
+    if (result.get("error") or {}).get("code") == "model_unavailable" and any(m in error for m in PROVIDER_FAILURES):
+        return error
+    out_of_time = error.startswith("no time left") or any(
+        row["kind"] == "limit" and (row["error"] or "").startswith("время") for row in rows)
+    # One attempt has at most model_timeout_s. A longer call means that an attempt timed out and was repeated.
+    slow = [row["duration_ms"] / 1000 for row in models if (row["duration_ms"] or 0) > model_timeout_s * 1000]
+    if out_of_time and slow:
+        return f"the request ran out of time after a model attempt timed out (a model call took {max(slow):.1f} s)"
+    return ""
 
 
 def outcome(harness: Harness, session_id: str, result: dict) -> dict:
@@ -68,8 +90,8 @@ def check(expect: dict, got: dict) -> list[str]:
     return failed
 
 
-def run_once(scenario: dict, number: int, settings) -> dict:
-    db = ROOT / "var" / "scenarios" / f"{scenario['id']}-{number}.db"
+def run_once(scenario: dict, number: int, settings, repeat: int = 0) -> dict:
+    db = ROOT / "var" / "scenarios" / f"{scenario['id']}-{number}{f'-repeat{repeat}' if repeat else ''}.db"
     db.unlink(missing_ok=True)
     tools = T.TOOLS
     if scenario.get("fault"):
@@ -80,6 +102,7 @@ def run_once(scenario: dict, number: int, settings) -> dict:
     started = time.monotonic()
     action_id = None
     failed = []
+    lost = ""
     for index, step in enumerate(scenario["steps"], 1):
         if "message" in step:
             result = harness.handle_message(session_id, OP, step["message"])
@@ -92,15 +115,37 @@ def run_once(scenario: dict, number: int, settings) -> dict:
                 action_id = pending["action_id"] if pending else action_id
                 result = harness.confirm(session_id, OP, action_id or WRONG_ACTION_ID,
                                          "reject" if decision == "reject" else "approve")
-        failed += [f"step {index}: {f}" for f in check(step.get("expect", {}), outcome(harness, session_id, result))]
+        problems = check(step.get("expect", {}), outcome(harness, session_id, result))
+        if problems or result["status"] == "error":
+            lost = provider_failure(harness.db, session_id, result, settings.model_timeout_s)
+            if lost:
+                lost = f"step {index}: {lost}"
+                break
+        failed += [f"step {index}: {f}" for f in problems]
         if failed:
             break
     state = harness.get_state(session_id, OP)
     return {
-        "id": scenario["id"], "run": number, "passed": not failed, "failed": failed, "session": session_id,
-        "db": str(db.relative_to(ROOT)), "seconds": time.monotonic() - started,
+        "id": scenario["id"], "run": number, "passed": not failed and not lost, "failed": failed, "lost": lost,
+        "session": session_id, "db": str(db.relative_to(ROOT)), "seconds": time.monotonic() - started,
         "tokens": state["tokens_in"] + state["tokens_out"], "cost": state["cost_usd"],
     }
+
+
+def run_with_repeats(scenario: dict, number: int, settings) -> dict:
+    """A run that ends with a provider failure is not a verdict: run it again, at most PROVIDER_REPEATS times."""
+    lost, cost = [], 0.0
+    for repeat in range(PROVIDER_REPEATS + 1):
+        if repeat:
+            time.sleep(REPEAT_PAUSE_S)
+        r = run_once(scenario, number, settings, repeat)
+        cost += r["cost"]
+        if not r["lost"]:
+            break
+        lost.append(f"{r['lost']} (session {r['session']} in {r['db']})")
+    if r["lost"]:
+        r["failed"] = [f"the provider did not answer in {repeat + 1} tries: no verdict on the agent"]
+    return {**r, "repeats": repeat, "lost": lost, "cost": cost}
 
 
 def main() -> None:
@@ -120,24 +165,30 @@ def main() -> None:
     jobs = [(s, n) for s in scenarios for n in range(1, args.runs + 1)]
     results = {}
     with ThreadPoolExecutor(args.workers) as pool:
-        for r in pool.map(lambda job: run_once(*job, settings), jobs):
+        for r in pool.map(lambda job: run_with_repeats(*job, settings), jobs):
             results.setdefault(r["id"], []).append(r)
             mark = "PASS" if r["passed"] else "FAIL"
             print(f"{mark}  {r['id']:<16} run {r['run']}  {r['seconds']:5.1f} s  {r['tokens']:6} tokens  "
                   f"${r['cost']:.4f}  session {r['session']} in {r['db']}", flush=True)
+            for note in r["lost"]:
+                print(f"      provider failure, not a verdict: {note}")
             for f in r["failed"]:
                 print(f"      {f}")
 
-    print(f"\n{'scenario':<16} {'title':<60} runs    result")
+    print(f"\n{'scenario':<16} {'title':<60} runs  repeats  result")
     all_passed = True
     for s in scenarios:
         runs = results[s["id"]]
         passed = sum(r["passed"] for r in runs)
         ok = passed == len(runs)
         all_passed &= ok
-        print(f"{s['id']:<16} {s['title'][:58]:<60} {passed}/{len(runs)}   {'PASS' if ok else 'FAIL'}")
+        repeats = sum(r["repeats"] for r in runs)
+        print(f"{s['id']:<16} {s['title'][:58]:<60} {passed}/{len(runs)}  {repeats:>7}  {'PASS' if ok else 'FAIL'}")
+    repeated = [r for runs in results.values() for r in runs if r["repeats"]]
+    print(f"\nruns repeated for a provider failure: {len(repeated)} of {len(jobs)} "
+          f"({sum(r['repeats'] for r in repeated)} extra runs)")
     cost = sum(r["cost"] for runs in results.values() for r in runs)
-    print(f"\ntotal cost ${cost:.4f}", flush=True)
+    print(f"total cost ${cost:.4f}", flush=True)
     # A model call that timed out can leave a worker thread that still waits for the network. Do not wait for it.
     os._exit(0 if all_passed else 1)
 
