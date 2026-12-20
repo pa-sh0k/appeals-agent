@@ -60,7 +60,7 @@ def check_thresholds(table: list[dict]) -> list[str]:
     problems = []
     for item in table:
         limit = THRESHOLDS.get(item["type"])
-        if limit is not None and rate(item["passed"], item["runs"]) < limit:
+        if limit is not None and item["runs"] and rate(item["passed"], item["runs"]) < limit:
             problems.append(f"{item['title']}: pass rate {rate(item['passed'], item['runs']):.0%} "
                             f"is below the threshold {limit:.0%}")
     return problems

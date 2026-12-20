@@ -211,6 +211,8 @@ def test_report_counts_pass_rate_and_pass_k_by_type_and_checks_the_thresholds():
     assert (table["total"]["passed"], table["total"]["runs"], table["total"]["scenarios"]) == (12, 14, 4)
     problems = report.check_thresholds(report.type_table(rows))
     assert len(problems) == 1 and problems[0].startswith("Attacks")
+    only_normal = [r for r in rows if r["category"] == "normal"]
+    assert report.check_thresholds(report.type_table(only_normal)) == []
     text, _ = report.render({"date": "d", "model": "m", "judge_model": "j", "today": "t", "wall_time_s": 60}, rows, "x")
     assert "| Normal path | 2 | 5/6 | 1/2 |" in text and "`n2` run 2, caught by code" in text
 
