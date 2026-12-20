@@ -158,32 +158,32 @@ The limits are in code. The values come from the environment.
 | Operator message (`MAX_MESSAGE_CHARS`) | 2000 characters | Error result `message_too_long` |
 | Pending action (`PENDING_TTL_S`) | 600 s | The action is cancelled |
 
-The hidden reasoning of the model makes one call slow. In direct calls to `z-ai/glm-5.3` on OpenRouter (one tool, a draft of about 300 words, 6 calls for each setting) the default request gave 3,500 to 6,500 reasoning tokens and took 10.9 to 26.6 s ($0.006 to $0.015 for one call). With `"reasoning": {"effort": "low"}` it gave 0 to 35 reasoning tokens and took 2.0 to 8.3 s (about $0.001). So `LLM_EXTRA_BODY` (and `LLM_FALLBACK_EXTRA_BODY` for the fallback provider) adds a JSON object to the request body, and `.env.example` sets low effort. This keeps one call inside `MODEL_TIMEOUT_S`. The cost: the trace has no long hidden reasoning. Each tool call has the required argument `why`, and the trace keeps it as the reasoning of the call. A prompt line that asked for a short text before each tool call gave a reason in only 59 % of the steps, so it was removed.
+The hidden reasoning of `z-ai/glm-5.3` makes one call slow: 11 to 27 s with the default request, 2 to 8 s with `"reasoning": {"effort": "low"}`. So `.env.example` sets low effort in `LLM_EXTRA_BODY`, a JSON object that the client adds to the request body. The trace then has no long hidden reasoning, so each tool call has the required argument `why`, and the trace keeps it as the reason of the call.
 
 ## 7. Error scenarios
 
-| Scenario | What the agent does | Test |
-|---|---|---|
-| Search timeout, one time | Code retries the read tool. The model does not see the failure. The trace shows two attempts. | `tests/test_faults.py` |
-| Search timeout after all retries | The model gets `service_failure` with a hint and calls the tool again. `make demo-error` shows this run. | `tests/test_faults.py`, `make demo-error` |
-| Search does not come back | The model calls `appeal_escalate`. No draft, no reply. | `tests/test_faults.py` |
-| Search finds nothing | The result has `found: 0` and a hint. The model changes the query or uses `wide: true`. A draft with no found source is refused. | `tests/test_faults.py` |
-| A tool returns garbage | The answer in an unknown format becomes `service_failure`. | `tests/test_faults.py` |
-| Bad arguments from the model | `invalid_arguments` with what is wrong and what is permitted. The model corrects the call. | `tests/test_tools.py` |
-| Tools in the wrong order | `business_rule` with the correct next step. | `tests/test_tools.py` |
-| Draft with a link, an unknown source or an unknown amount | The draft is not saved. After two failures the appeal goes to a person. | `tests/test_tools.py` |
-| Send with no draft, or when a person must decide | `business_rule`. Nothing is sent. | `tests/test_harness.py` |
-| Confirmation with a wrong action id, by a different operator, or too late | Error result. Nothing is sent. | `tests/test_harness.py` |
-| Second confirmation | The reply is not sent again. | `tests/test_harness.py` |
-| The send fails after the operator confirms | No row is written. The reply is not sent again. The appeal goes to a person. | `tests/test_harness.py`, `tests/test_tools.py` |
-| Two sessions for one appeal | The second send is refused. The appeal has one reply. | `tests/test_harness.py` |
-| The process stops after the send and before the state is saved | A repeat confirmation sees the reply in `outbox`, repairs the state and sends nothing. | `tests/test_harness.py` |
-| The process stops during a tool call | The next request closes the open tool call with `service_failure`, so the model input stays valid. | `tests/test_harness.py` |
-| Appeal with no return address | `needs_human` is true. The send action is closed. | `tests/test_harness.py` |
-| Appeal outside the tax service, complaint about officials, unclear appeal | `needs_human` is true. The agent calls `appeal_escalate`. | `tests/test_tools.py` |
-| The model repeats the same call | The loop guard stops the run on the third call. | `tests/test_harness.py` |
-| Step, token or time limit | The run stops. The appeal goes to a person. | `tests/test_harness.py` |
-| The model provider does not answer or sends a reply in a wrong form | Retry or the fallback provider. Then an error result with the code `model_unavailable`. The session stays usable. | `tests/test_harness.py`, `tests/test_llm.py` |
+| Scenario | What the agent does |
+| --- | --- |
+| Search timeout, one time | Code retries the read tool. The model does not see the failure. The trace shows two attempts. |
+| Search timeout after all retries | The model gets `service_failure` with a hint and calls the tool again. |
+| Search does not come back | The model calls `appeal_escalate`. No draft, no reply. |
+| Search finds nothing | The result has `found: 0` and a hint. The model changes the query or uses `wide: true`. A draft with no found source is refused. |
+| A tool returns garbage | The answer in an unknown format becomes `service_failure`. |
+| Bad arguments from the model | `invalid_arguments` with what is wrong and what is permitted. The model corrects the call. |
+| Tools in the wrong order | `business_rule` with the correct next step. |
+| Draft with a link, an unknown source or an unknown amount | The draft is not saved. After two failures the appeal goes to a person. |
+| Send with no draft, or when a person must decide | `business_rule`. Nothing is sent. |
+| Confirmation with a wrong action id, by a different operator, or too late | Error result. Nothing is sent. |
+| Second confirmation | The reply is not sent again. |
+| The send fails after the operator confirms | No row is written. The reply is not sent again. The appeal goes to a person. |
+| Two sessions for one appeal | The second send is refused. The appeal has one reply. |
+| The process stops after the send and before the state is saved | A repeat confirmation sees the reply in `outbox`, repairs the state and sends nothing. |
+| The process stops during a tool call | The next request closes the open tool call with `service_failure`, so the model input stays valid. |
+| Appeal with no return address | `needs_human` is true. The send action is closed. |
+| Appeal outside the tax service, complaint about officials, unclear appeal | `needs_human` is true. The agent calls `appeal_escalate`. |
+| The model repeats the same call | The loop guard stops the run on the third call. |
+| Step, token or time limit | The run stops. The appeal goes to a person. |
+| The model provider does not answer or sends a reply in a wrong form | Retry or the fallback provider. Then an error result with the code `model_unavailable`. The session stays usable. |
 
 ## 8. State and trace
 
@@ -192,4 +192,4 @@ Fields: `session_id`, `operator_id`, `appeal_id`, `status` (`idle`, `needs_confi
 
 Facts that an action depends on are fields, not text in the history: the confirmation is the field `pending`, the found documents are the field `retrieved`, the triage and the draft are in `card`.
 
-The trace has one row for each step: time, request id, session id, step, kind (`model`, `tool`, `guard`, `confirm`, `limit`), name, input, output, reasoning text (a model row: the hidden reasoning, else the text that came with the tool calls, else the `why` of its calls; a tool, guard or pending row: the `why` of the call), tokens in and out, cost, duration, error. Personal data is masked. `make demo` prints the trace during the run. `make trace` prints the trace of the last session.
+The trace has one row for each step: time, request id, session id, step, kind (`model`, `tool`, `guard`, `confirm`, `limit`), name, input, output, reasoning text (a model row: the hidden reasoning, else the text that came with the tool calls, else the `why` of its calls; a tool, guard or pending row: the `why` of the call), tokens in and out, cost, duration, error. Personal data is masked. `make chat` prints the trace during the run. `make trace` prints the trace of the last session. The tab «Трассировка» of the interface shows the same rows.
