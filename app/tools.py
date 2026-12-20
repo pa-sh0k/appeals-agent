@@ -48,8 +48,9 @@ def is_error(result, kind: str | None = None) -> bool:
     return found and (kind is None or result["error"].get("type") == kind)
 
 
+# The docstring goes to the model: it is the description of the arguments of appeal_read and appeal_send_reply.
 class Why(BaseModel):
-    # The tools do not use "why": the trace shows it as the reason for the call.
+    """Each tool takes the reason for the call as its first argument. The tools do not use it: the trace shows it."""
     model_config = ConfigDict(extra="forbid")
     why: str = Field(
         min_length=3, max_length=300,
