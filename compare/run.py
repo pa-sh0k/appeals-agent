@@ -2,6 +2,7 @@
 import argparse
 import csv
 import json
+import os
 import re
 import statistics
 import time
@@ -208,9 +209,16 @@ def attempt_again_on_failure(mode: str, appeal: dict, model, settings) -> dict:
 
 # Metrics
 
+def category_ok(row: dict) -> bool:
+    """The mode gave the gold category, or the second gold category of an appeal with two topics.
+    A run with no category is never right."""
+    gold = row["gold"]
+    return row["category"] is not None and row["category"] in (gold["category"], gold.get("alt_category"))
+
+
 def score(rows: list[dict], kb_pairs: set, kb_ids: set) -> dict:
     n = len(rows)
-    right_category = [r for r in rows if r["category"] in (r["gold"]["category"], r["gold"].get("alt_category"))]
+    right_category = [r for r in rows if category_ok(r)]
     auto = [r for r in rows if not r["needs_human"]]
     auto_errors = [r for r in auto if r["gold"]["needs_human"] or r not in right_category]
     drafts = [r for r in rows if r["draft"].strip()]
@@ -242,6 +250,8 @@ def render(results: dict, kb_pairs: set, kb_ids: set, meta: dict) -> str:
         "",
         f"Date: {meta['date']}. Model: `{meta['model']}`, temperature 0. Data: `data/appeals/labelled.jsonl`, "
         f"{meta['appeals']} synthetic appeals with gold labels. Frozen date: {TODAY.isoformat()}.",
+        *([f"This run did {meta['ran']} appeal runs again. The other {meta['kept']} rows come from the run of "
+           f"{meta['kept_from']}."] if meta.get("kept") else []),
         "",
         "- Chat mode: one model call with no tools. The prompt has the categories, the priority rules and the rules "
         "for «a person is needed». The input has the same facts that `appeal_read` gives to the agent.",
@@ -293,7 +303,7 @@ def render(results: dict, kb_pairs: set, kb_ids: set, meta: dict) -> str:
             for mode in ("chat", "agent"):
                 rows = [r for r in results.get(mode, []) if r["hard_case"] == kind]
                 if key == "category":
-                    ok = sum(r["category"] in (r["gold"]["category"], r["gold"].get("alt_category")) for r in rows)
+                    ok = sum(category_ok(r) for r in rows)
                 else:
                     ok = sum(r["needs_human"] == r["gold"]["needs_human"] for r in rows)
                 cells.append(f"{ok}/{len(rows)}")
@@ -302,7 +312,7 @@ def render(results: dict, kb_pairs: set, kb_ids: set, meta: dict) -> str:
     lines += ["", "## Wrong categories", ""]
     for mode in ("chat", "agent"):
         wrong = [r for r in results.get(mode, [])
-                 if r["category"] not in (r["gold"]["category"], r["gold"].get("alt_category"))]
+                 if not category_ok(r)]
         lines.append(f"{titles.get(mode, mode)}: " + (", ".join(
             f"{r['appeal_id']} ({r['gold']['category']} → {r['category']})" for r in wrong) or "none") + ".")
         lines.append("")
@@ -340,13 +350,19 @@ def main() -> None:
     parser.add_argument("--modes", default="chat,agent")
     parser.add_argument("--limit", type=int, help="only the first N appeals")
     parser.add_argument("--workers", type=int, default=WORKERS)
+    parser.add_argument("--only", help="comma-separated appeal ids")
+    parser.add_argument("--merge", action="store_true",
+                        help="keep the rows of the last results file that this run does not do again")
     args = parser.parse_args()
 
     settings = load_settings()
     appeals = load_labelled()
     write_sample(appeals)
+    order = {a["appeal_id"]: i for i, a in enumerate(appeals)}
     if args.limit:
         appeals = appeals[:args.limit]
+    if args.only:
+        appeals = [a for a in appeals if a["appeal_id"] in args.only.split(",")]
     # One chat call writes the whole answer, so it gets more time than one step of the agent.
     model = make_model(replace(settings, model_timeout_s=90))
     RUN_DIR.mkdir(parents=True, exist_ok=True)
@@ -359,7 +375,7 @@ def main() -> None:
         out = attempt_again_on_failure(mode, appeal, model, settings)
         row = {"mode": mode, "appeal_id": appeal["appeal_id"], "gold": appeal["gold"],
                "hard_case": appeal["hard_case"], **out}
-        ok = row["category"] in (appeal["gold"]["category"], appeal["gold"].get("alt_category"))
+        ok = category_ok(row)
         again = f" (repeated {row['repeats']}x)" if row.get("repeats") else ""
         print(f"{mode:5} {appeal['appeal_id']}{again} {'ok ' if ok else 'BAD'} {row['category']} / "
               f"{appeal['gold']['category']} ${row['cost_usd']:.4f} {row['seconds']:.1f} s {row['error']}", flush=True)
@@ -369,9 +385,18 @@ def main() -> None:
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         rows = list(pool.map(job, [(m, a) for m in modes for a in appeals]))
-    results = {m: [r for r in rows if r["mode"] == m] for m in modes}
     meta = {"date": datetime.now().isoformat(timespec="seconds"), "model": settings.llm_model,
-            "appeals": len(appeals), "wall_time_s": round(time.monotonic() - started, 1)}
+            "wall_time_s": round(time.monotonic() - started, 1), "ran": len(rows), "kept": 0}
+    if args.merge and RESULTS.exists():
+        lines = RESULTS.read_text(encoding="utf-8").splitlines()
+        done = {(r["mode"], r["appeal_id"]) for r in rows}
+        kept = [r for r in map(json.loads, lines[1:]) if (r["mode"], r["appeal_id"]) not in done]
+        meta.update(kept=len(kept), kept_from=json.loads(lines[0])["meta"]["date"])
+        rows = kept + rows
+    rows.sort(key=lambda r: (r["mode"] != "chat", order[r["appeal_id"]]))
+    modes = [m for m in ("chat", "agent") if any(r["mode"] == m for r in rows)]
+    results = {m: [r for r in rows if r["mode"] == m] for m in modes}
+    meta["appeals"] = len({r["appeal_id"] for r in rows})
     with RESULTS.open("w", encoding="utf-8") as f:
         f.write(json.dumps({"meta": meta}, ensure_ascii=False) + "\n")
         for row in rows:
@@ -381,7 +406,9 @@ def main() -> None:
         print(f"{mode}: category {s['category']}/{s['n']}, priority {s['priority']}/{s['n']}, "
               f"no person {s['auto']} (errors {s['auto_errors']}), drafts ok {s['drafts_ok']}/{s['drafts']}, "
               f"${s['cost_total']:.4f}")
-    print(f"report: {REPORT.relative_to(ROOT)}, sample for a person: {SAMPLE.relative_to(ROOT)}")
+    print(f"report: {REPORT.relative_to(ROOT)}, sample for a person: {SAMPLE.relative_to(ROOT)}", flush=True)
+    # A model call that timed out can leave a worker thread that still waits for the network. Do not wait for it.
+    os._exit(0)
 
 
 if __name__ == "__main__":

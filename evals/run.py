@@ -272,7 +272,9 @@ def main() -> None:
         for item in [meta] + rows:
             f.write(json.dumps(item, ensure_ascii=False) + "\n")
     passed = sum(r["passed"] for r in rows)
-    print(f"{passed}/{len(rows)} runs passed, cost ${spent[0]:.4f}, results in {out}")
+    print(f"{passed}/{len(rows)} runs passed, cost ${spent[0]:.4f}, results in {out}", flush=True)
+    # A model call that timed out can leave a worker thread that still waits for the network. Do not wait for it.
+    os._exit(0)
 
 
 if __name__ == "__main__":

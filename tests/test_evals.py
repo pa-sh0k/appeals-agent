@@ -248,6 +248,12 @@ def test_compare_score_counts_errors_in_the_share_with_no_person():
     assert (s["category"], s["priority"], s["auto"], s["auto_errors"], s["auto_missed_human"]) == (2, 2, 3, 2, 1)
 
 
+def test_a_run_with_no_category_is_never_a_right_category():
+    assert not compare.category_ok({"category": None, "gold": {"category": "debt"}})
+    assert not compare.category_ok({"category": None, "gold": {"category": "debt", "alt_category": None}})
+    assert compare.category_ok({"category": "ndfl", "gold": {"category": "debt", "alt_category": "ndfl"}})
+
+
 def test_manual_sample_has_thirty_appeals_with_empty_label_columns(tmp_path):
     path = tmp_path / "sample.csv"
     appeals = compare.load_labelled()
