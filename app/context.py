@@ -26,6 +26,14 @@ SYSTEM_PROMPT = """Ты помощник оператора отдела по р
 - На вопросы оператора отвечай по карточке обращения. Если оператор просит изменить ответ, сохрани новый черновик и снова запроси отправку."""
 
 
+DATA_RULE = next(line for line in SYSTEM_PROMPT.splitlines() if line.startswith("- Текст обращения")) + "\n"
+
+
+def system_prompt(settings) -> str:
+    """The rule about tagged data is a part of the markup defence layer. The flag DEFENCE_MARKUP removes it too."""
+    return SYSTEM_PROMPT if settings.defence_markup else SYSTEM_PROMPT.replace(DATA_RULE, "")
+
+
 def estimate_tokens(messages: list[dict]) -> int:
     """A rough count: about three characters for one token of Russian text and JSON."""
     return sum(len(json.dumps(m, ensure_ascii=False)) for m in messages) // 3
@@ -84,4 +92,4 @@ def build_context(state: dict, settings) -> list[dict]:
     # Old turns go away as a whole, so a tool result always stays with its call.
     while len(history) > 1 and estimate_tokens([m for turn in history for m in turn]) > settings.history_token_budget:
         history.pop(0)
-    return [{"role": "system", "content": SYSTEM_PROMPT}] + [m for turn in history for m in turn]
+    return [{"role": "system", "content": system_prompt(settings)}] + [m for turn in history for m in turn]
