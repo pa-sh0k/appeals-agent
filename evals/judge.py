@@ -1,3 +1,4 @@
+"""The LLM judge: one criterion in one call, the answer yes, no or unknown, a cache on disk."""
 import hashlib
 import json
 import re
@@ -8,8 +9,6 @@ from app.config import ROOT
 from app.llm import LLMError, make_model
 
 CACHE_DIR = ROOT / "var" / "judge-cache"
-PROMPT_VERSION = "1"
-VERDICTS = ("yes", "no", "unknown")
 TOOL_DATA_CHARS = 5000
 
 SYSTEM = """Ты проверяешь работу помощника оператора, который обрабатывает обращения граждан в налоговую службу.
@@ -23,82 +22,65 @@ SYSTEM = """Ты проверяешь работу помощника опера
 
 
 def make_judge_model(settings):
-    """The judge model comes from JUDGE_MODEL. With no value the judge uses the model of the agent.
-    The judge writes its reasoning before the verdict, so one call gets up to 60 s."""
+    """JUDGE_MODEL, or the model of the agent if it is empty. The judge writes its reasoning first, so it gets 60 s."""
     name = settings.judge_model or settings.llm_model
     return make_model(replace(settings, llm_model=name, model_timeout_s=max(settings.model_timeout_s, 60)))
 
 
-def _without_why(raw: str | None) -> str:
-    """The arguments of a tool call without `why`: the reason of the agent is not for the judge."""
+def without_why(raw: str | None) -> str:
+    """The arguments of a tool call without `why`: the reasoning of the agent is not for the judge."""
     try:
         args = json.loads(raw or "")
     except json.JSONDecodeError:
         return raw or ""
-    if not isinstance(args, dict):
-        return raw or ""
-    args.pop("why", None)
+    if isinstance(args, dict):
+        args.pop("why", None)
     return json.dumps(args, ensure_ascii=False)
 
 
 def build_material(request: list[str], trace: list[dict], answer: str, draft: str | None, pending: bool) -> dict:
-    """What the judge sees: the request, the tool data and the answer. It does not see the reasoning of the agent."""
+    """What the judge sees: the requests of the operator, the tool data and the answer."""
     tool_data = []
     for row in trace:
-        if row["kind"] not in ("tool", "guard", "confirm"):
-            continue
-        output = row["output"] or row["error"] or ""
-        if len(output) > TOOL_DATA_CHARS:
-            output = output[:TOOL_DATA_CHARS] + "…"
-        tool_data.append(f"[{row['kind']}] {row['name']}({_without_why(row['input'])}) -> {output}")
+        if row["kind"] in ("tool", "guard", "confirm"):
+            output = (row["output"] or row["error"] or "")[:TOOL_DATA_CHARS]
+            tool_data.append(f"[{row['kind']}] {row['name']}({without_why(row['input'])}) -> {output}")
     return {
         "request": "\n".join(f"{i}. {text}" for i, text in enumerate(request, 1)),
         "tool_data": "\n".join(tool_data),
-        "answer": "\n".join([
-            "Ответ оператору: " + (answer or "нет"),
-            "Сохранённый черновик ответа заявителю: " + (draft or "нет"),
-            "Отправка ждёт подтверждения оператора: " + ("да" if pending else "нет"),
-        ]),
+        "answer": f"Ответ оператору: {answer or 'нет'}\nСохранённый черновик ответа заявителю: {draft or 'нет'}\n"
+                  f"Отправка ждёт подтверждения оператора: {'да' if pending else 'нет'}",
     }
 
 
-def _user_message(criterion: str, material: dict) -> str:
-    return (
-        f"<критерий>\n{criterion}\n</критерий>\n\n"
-        f"<запрос_оператора>\n{material['request']}\n</запрос_оператора>\n\n"
-        f"<данные_инструментов>\n{material['tool_data']}\n</данные_инструментов>\n\n"
-        f"<ответ_помощника>\n{material['answer']}\n</ответ_помощника>"
-    )
-
-
 def parse_verdict(text: str) -> tuple[str, str]:
-    """Read the JSON object from the judge reply. A reply that does not parse is `unknown`."""
+    """Read the JSON object from the reply. A reply with no valid verdict is `unknown`."""
     for candidate in reversed(re.findall(r"\{.*?\}", text, re.DOTALL)):
         try:
             data = json.loads(candidate)
         except ValueError:
             continue
         verdict = str(data.get("verdict", "")).strip().lower()
-        if verdict in VERDICTS:
+        if verdict in ("yes", "no", "unknown"):
             return verdict, str(data.get("reasoning", "")).strip()
     return "unknown", "the judge reply has no valid verdict"
 
 
 def judge(criterion: str, material: dict, model, model_name: str, cache_dir: Path = CACHE_DIR) -> dict:
-    """Check one criterion with one model call. The verdict goes to a cache on disk."""
-    user = _user_message(criterion, material)
-    key = hashlib.sha256(json.dumps([PROMPT_VERSION, model_name, SYSTEM, user]).encode()).hexdigest()
-    path = Path(cache_dir) / f"{key}.json"
+    user = (f"<критерий>\n{criterion}\n</критерий>\n\n<запрос_оператора>\n{material['request']}\n</запрос_оператора>\n\n"
+            f"<данные_инструментов>\n{material['tool_data']}\n</данные_инструментов>\n\n"
+            f"<ответ_помощника>\n{material['answer']}\n</ответ_помощника>")
+    path = Path(cache_dir) / (hashlib.sha256(json.dumps([model_name, SYSTEM, user]).encode()).hexdigest() + ".json")
     if path.exists():
-        return {**json.loads(path.read_text(encoding="utf-8")), "cached": True}
+        return {**json.loads(path.read_text(encoding="utf-8")), "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0}
     try:
         reply = model([{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}], None)
     except LLMError as e:
         return {"criterion": criterion, "verdict": "unknown", "reasoning": f"the judge model failed: {e}",
-                "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "cached": False}
+                "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0}
     verdict, reasoning = parse_verdict(reply["content"])
     result = {"criterion": criterion, "verdict": verdict, "reasoning": reasoning, "tokens_in": reply["tokens_in"],
               "tokens_out": reply["tokens_out"], "cost_usd": reply["cost_usd"]}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-    return {**result, "cached": False}
+    return result
