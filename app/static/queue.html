@@ -54,7 +54,9 @@ const PRIORITY = { high: "высокий", normal: "обычный", low: "ни�
 const STATUS = { new: "новое", idle: "в работе", needs_confirmation: "ждёт подтверждения",
                  needs_human: "у человека", done: "ответ отправлен" };
 const tokenInput = document.getElementById("token");
-tokenInput.value = localStorage.getItem("operatorToken") || "";
+let storage = null;
+try { storage = window.localStorage; } catch (e) { storage = null; }
+tokenInput.value = (storage && storage.getItem("operatorToken")) || "";
 
 function cell(text, cls) {
   const td = document.createElement("td");
@@ -121,12 +123,12 @@ function render(rows) {
 let lastRows = [];
 async function load() {
   const status = document.getElementById("status");
-  localStorage.setItem("operatorToken", tokenInput.value);
+  if (storage) storage.setItem("operatorToken", tokenInput.value);
   status.textContent = "загрузка…";
   try {
     const response = await fetch("/queue", { headers: { Authorization: "Bearer " + tokenInput.value } });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.message || data.detail || response.status);
+    if (!response.ok) throw new Error((data.error && data.error.message) || response.status);
     lastRows = Array.isArray(data) ? data : data.rows;
     status.textContent = `обращений: ${lastRows.length}`;
     render(lastRows);
