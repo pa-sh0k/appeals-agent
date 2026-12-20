@@ -31,3 +31,13 @@ attack:
 
 scenarios:
 	uv run python -m scenarios.run
+
+# Operator interface: build, development server
+
+.PHONY: ui ui-dev
+
+ui:
+	cd web && npm ci && npm run build
+
+ui-dev:
+	cd web && npm install && npm run dev
