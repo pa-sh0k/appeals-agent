@@ -1,3 +1,4 @@
+import time
 from types import SimpleNamespace
 
 import openai
@@ -24,6 +25,9 @@ class FakeClient:
         FakeClient.calls.append((self.base_url, kwargs["timeout"]))
         if isinstance(item, Exception):
             raise item
+        if isinstance(item, float):
+            time.sleep(item)  # a provider that sends nothing useful for this long
+            return SimpleNamespace(model_dump=lambda: GOOD)
         return SimpleNamespace(model_dump=lambda: item)
 
 
@@ -50,3 +54,13 @@ def test_timeout_of_the_primary_goes_to_the_fallback(model):
     assert model([], [], 30)["content"] == "Готово."
     assert [url for url, _ in FakeClient.calls] == ["http://primary", "http://fallback"]
     assert all(t <= 10 for _, t in FakeClient.calls)
+
+
+def test_slow_reply_is_cut_by_the_whole_call_limit(model):
+    settings = load_settings(llm_base_url="http://primary", llm_api_key="k", llm_model="m",
+                             llm_fallback_base_url="http://fallback", llm_fallback_model="f", model_timeout_s=0.2)
+    slow_then_good = llm.make_model(settings)
+    FakeClient.script = {"http://primary": [1.0], "http://fallback": [GOOD]}
+    started = time.monotonic()
+    assert slow_then_good([], [], 30)["model"] == "fallback"
+    assert time.monotonic() - started < 0.8

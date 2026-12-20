@@ -1,4 +1,5 @@
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
@@ -54,15 +55,19 @@ def make_model(settings):
                 if left <= 0.5:
                     break
                 time.sleep(pause)
+                limit = min(left, settings.model_timeout_s)
+                # The HTTP timeout limits each read, not the whole reply. The pool limits the whole call.
+                pool = ThreadPoolExecutor(max_workers=1)
                 try:
-                    response = client.chat.completions.create(
+                    response = pool.submit(
+                        client.chat.completions.create,
                         model=name,
                         messages=messages,
                         tools=tools or None,
                         temperature=0,
-                        timeout=min(left, settings.model_timeout_s),
+                        timeout=limit,
                         extra_body=extra or None,
-                    )
+                    ).result(timeout=limit)
                     data = response.model_dump()
                     if not data.get("choices"):
                         error = f"{name}: empty response"
@@ -72,7 +77,7 @@ def make_model(settings):
                     error = f"{name}: HTTP {e.status_code}"
                     if e.status_code not in (408, 409, 429) and e.status_code < 500:
                         break
-                except APITimeoutError:
+                except (APITimeoutError, TimeoutError):
                     error = f"{name}: timeout"
                     break  # A provider that hangs once will likely hang again: go to the fallback.
                 except APIConnectionError as e:
@@ -80,6 +85,8 @@ def make_model(settings):
                 except Exception as e:
                     # A body that is not JSON or a reply in a wrong form.
                     error = f"{name}: bad response ({type(e).__name__})"
+                finally:
+                    pool.shutdown(wait=False)
         raise LLMError(error)
 
     return model
