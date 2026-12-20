@@ -78,9 +78,10 @@ def fail(request_id: str, code: str, message: str, extra: dict | None = None) ->
 
 def from_result(result: dict) -> tuple[int, dict]:
     """Turn a harness result into a response. The API never reads the model text to decide anything."""
-    body = {key: result[key] for key in ("status", "text", "card", "pending", "usage", "session_status")}
     if result["status"] == "error":
-        return fail(result["request_id"], result["error"]["code"], result["error"]["message"], body)
+        return fail(result["request_id"], result["error"]["code"], result["error"]["message"],
+                    {"session_status": result["session_status"]})
+    body = {key: result[key] for key in ("status", "text", "card", "pending", "usage", "session_status")}
     return 200, {**body, "request_id": result["request_id"]}
 
 
