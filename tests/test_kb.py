@@ -53,3 +53,10 @@ def test_index_is_rebuilt_only_when_files_change(ctx, tmp_path):
     assert kb.search(ctx.db, "вычет")["results"][0]["doc_id"] == "n1"
     (kb_dir / "notes" / "n2.md").write_text(note.replace("n1", "n2"), encoding="utf-8")
     assert kb.ensure_index(ctx.db, kb_dir) == 2
+
+
+def test_long_paragraph_is_split_at_the_end_of_a_sentence():
+    sentence = "Орган рассматривает обращение и направляет ответ гражданину по адресу из обращения. "
+    pieces = kb._split((sentence * 20).strip())
+    assert len(pieces) > 2 and all(len(p) <= kb.CHUNK_CHARS and p.endswith(".") for p in pieces)
+    assert " ".join(pieces) == (sentence * 20).strip()
