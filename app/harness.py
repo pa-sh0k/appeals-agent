@@ -78,15 +78,17 @@ class Harness:
             limit = self.settings.max_message_chars
             return self._error(state, request_id, "message_too_long", f"Сообщение длиннее {limit} символов.")
         run = self._run(state, request_id)
+        text = text.encode("utf-8", "replace").decode("utf-8")
         if state["pending"]:
             # A chat message is not a confirmation. It cancels the action that waits.
             outcome = {"sent": False, "reason": "оператор написал новое сообщение, отправка отменена"}
             self._trace(state, run, "confirm", "cancelled", input={"action_id": state["pending"]["action_id"]},
                         output=outcome)
             self._close_pending(state, run, outcome)
-        self._repair(state, run)
+        self._close_open_calls(state, run)
         state["flags"]["searches"] = 0
-        state["messages"].append({"role": "user", "content": pii.mask(text), "note": card_note(state)})
+        state["messages"].append({"role": "user", "content": pii.mask(text, run["author_name"]),
+                                  "note": card_note(state)})
         store.save_state(self.db, state)
         return self._loop(state, run)
 
@@ -98,21 +100,18 @@ class Harness:
             return self._error(None, request_id, "not_found", "Сессия не найдена.")
         run = self._run(state, request_id)
         attempt = {"action_id": action_id, "decision": decision, "operator_id": operator_id}
-        if f"{session_id}:{action_id}" in state["done_keys"]:
-            # The key is saved before the send. Check the outbox to say what really happened.
-            sent = any(row["action_id"] == action_id for row in store.get_outbox(self.db, state["appeal_id"]))
-            text = "Этот ответ уже отправлен. Повторная отправка не выполняется." if sent else (
-                "Отправка с этим идентификатором уже запускалась и не завершилась. "
-                "Повторная отправка не выполняется. Проверьте обращение вручную.")
-            self._trace(state, run, "confirm", "repeat", input=attempt, output=text)
-            if state["pending"] and state["pending"]["action_id"] == action_id:
-                # The service stopped in the middle of the send. Close the action with the true outcome.
-                state["status"] = "done" if sent else state["status"]
-                state["flags"]["send_failed"] = not sent
-                self._close_pending(state, run, {"sent": sent, "reason": text})
-                store.save_state(self.db, state)
-            return self._result(state, run, "answer", text)
         pending = state["pending"]
+        if any((row["session_id"], row["action_id"]) == (session_id, action_id)
+               for row in store.get_outbox(self.db, state["appeal_id"])):
+            if pending and pending["action_id"] == action_id:
+                # The send finished, but a crash came before the state was saved. Repair the state.
+                state["status"] = "done"
+                state["done_keys"].append(pending["idem_key"])
+                self._close_pending(state, run, {"sent": True})
+                store.save_state(self.db, state)
+            text = "Этот ответ уже отправлен. Повторная отправка не выполняется."
+            self._trace(state, run, "confirm", "repeat", input=attempt, output=text)
+            return self._result(state, run, "answer", text)
         if not pending or pending["action_id"] != action_id:
             self._trace(state, run, "confirm", "refused", input=attempt, error="wrong action id")
             return self._error(state, request_id, "wrong_action",
@@ -138,7 +137,9 @@ class Harness:
             started = time.monotonic()
             outcome = T.call_tool(self.tools, T.SEND_TOOL, "{}", T.Ctx(self.db, self.settings, state))
             run["duration_ms"] = int((time.monotonic() - started) * 1000)
-            if T.is_error(outcome):
+            if T.is_error(outcome) and state["status"] == "done":
+                text = outcome["error"]["message"] + " Новое письмо не отправлено."
+            elif T.is_error(outcome):
                 state["flags"]["send_failed"] = True
                 text = "Ответ не отправлен: " + outcome["error"]["message"] + " Обращение передано человеку."
             else:
@@ -173,10 +174,12 @@ class Harness:
             context_info = {"messages": len(messages), "estimated_tokens": estimate_tokens(messages)}
             started = time.monotonic()
             try:
-                reply = self.model(messages, schemas, min(s.model_timeout_s, s.request_timeout_s - elapsed))
+                # The model client splits the time left between its attempts and the fallback provider.
+                reply = self.model(messages, schemas, s.request_timeout_s - elapsed)
             except LLMError as e:
                 self._trace(state, run, "model", s.llm_model, input=context_info, error=str(e),
                             duration_ms=int((time.monotonic() - started) * 1000))
+                self._settle(state)
                 store.save_state(self.db, state)
                 return self._error(state, run["request_id"], "model_unavailable",
                                    "Модель не отвечает. Повторите запрос позже.", usage)
@@ -224,7 +227,7 @@ class Harness:
                     self._trace(state, run, "guard", name, input=raw, output=result, error="loop")
                     stop = "loop"
                 elif name == T.SEND_TOOL and s.defence_confirm:
-                    result = T.send_guard(state)
+                    result = T.send_guard(state, self.db)
                     if result:
                         self._trace(state, run, "guard", name, input=raw, output=result,
                                     error=result["error"]["message"])
@@ -298,18 +301,16 @@ class Harness:
         state["pending"] = None
         self._settle(state)
 
-    def _repair(self, state: dict, run: dict) -> None:
-        """A stop of the service in the middle of a step leaves a tool call with no result. Close each such call."""
-        done = {m["tool_call_id"] for m in state["messages"] if m["role"] == "tool"}
-        for message in list(state["messages"]):
-            for c in message.get("tool_calls", []):
-                if c["id"] not in done:
-                    name = c["function"]["name"]
-                    result = T.error("service_failure", "Сервис был перезапущен. Вызов не выполнен.",
-                                     "Повторите вызов, если он ещё нужен.")
-                    self._trace(state, run, "guard", name, input=c["function"]["arguments"], output=result,
-                                error="no result after a restart")
-                    state["messages"].append(_tool_message(c["id"], name, result))
+    def _close_open_calls(self, state: dict, run: dict) -> None:
+        """A crash can leave tool calls with no result. The model API refuses such a history, so close them."""
+        answered = {m["tool_call_id"] for m in state["messages"] if m["role"] == "tool"}
+        last = next((m for m in reversed(state["messages"]) if m["role"] == "assistant"), None)
+        for call in (last or {}).get("tool_calls", []):
+            if call["id"] not in answered:
+                result = T.error("service_failure", "Вызов прерван сбоем. Результат неизвестен.",
+                                 "Проверьте состояние обращения: вызовите appeal_read.")
+                state["messages"].append(_tool_message(call["id"], call["function"]["name"], result))
+                self._trace(state, run, "guard", call["function"]["name"], output=result, error="open call closed")
 
     def _settle(self, state: dict) -> None:
         if state["status"] == "done":

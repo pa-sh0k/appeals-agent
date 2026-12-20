@@ -96,3 +96,5 @@ All data is open or synthetic. There is no real personal data.
 - There is no quality evaluation set.
 - The search is full-text only. It does not know synonyms.
 - The mask hides the name of the author. It does not hide the names of other persons in the appeal text.
+- The mask finds Cyrillic names only. It can also hide a common word that starts like the name.
+- Two requests to one session at the same time are not locked. The state has a `version` field for this. One appeal still gets one reply.

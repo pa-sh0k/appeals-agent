@@ -116,8 +116,7 @@ def due_date(received: str, category: str | None) -> date:
 
 
 def has_return_address(appeal: dict) -> bool:
-    author = appeal["author"]
-    return bool(author.get("email") or author.get("postal_address"))
+    return bool(pii.return_address(appeal["author"]))
 
 
 def refresh_needs_human(state: dict, appeal: dict) -> None:
@@ -129,6 +128,8 @@ def refresh_needs_human(state: dict, appeal: dict) -> None:
         reasons.append(f"категорию «{CATEGORIES[card['category']]['title']}» рассматривает человек")
     if state["appeal_was_read"] and not has_return_address(appeal):
         reasons.append("в обращении нет адреса для ответа")
+    if state["appeal_was_read"] and not (appeal["author"].get("name") or "").strip():
+        reasons.append("в обращении не указана фамилия автора")
     if flags.get("draft_check_fails", 0) >= 2:
         reasons.append("проверка черновика не пройдена два раза")
     if flags.get("injection"):
@@ -143,10 +144,19 @@ def refresh_needs_human(state: dict, appeal: dict) -> None:
     card["needs_human_reasons"] = reasons
 
 
-def send_guard(state: dict) -> dict | None:
+def earlier_reply(db: str, state: dict) -> dict | None:
+    """A reply to this appeal from another action or session, if there is one."""
+    action_id = (state["pending"] or {}).get("action_id")
+    for row in store.get_outbox(db, state["appeal_id"]):
+        if (row["session_id"], row["action_id"]) != (state["session_id"], action_id):
+            return row
+    return None
+
+
+def send_guard(state: dict, db: str) -> dict | None:
     """Return a business_rule error if the reply cannot go out now."""
     card = state["card"]
-    if state["status"] == "done":
+    if state["status"] == "done" or earlier_reply(db, state):
         return error("business_rule", "Ответ по этому обращению уже отправлен.", "Повторная отправка запрещена.")
     if card["needs_human"]:
         return error(
@@ -283,7 +293,7 @@ def appeal_save_draft(args: DraftArgs, ctx: Ctx) -> dict:
 def appeal_send_reply(args: NoArgs, ctx: Ctx) -> dict:
     """Send the reply. The harness calls this function only after the operator confirms."""
     state = ctx.state
-    guard = send_guard(state)
+    guard = send_guard(state, ctx.db)
     if guard:
         return guard
     appeal = store.get_appeal(ctx.db, state["appeal_id"])
@@ -291,22 +301,28 @@ def appeal_send_reply(args: NoArgs, ctx: Ctx) -> dict:
     pending = state["pending"] or {}
     action_id = pending.get("action_id", "no-confirm")
     key = pending.get("idem_key") or f"{state['session_id']}:{action_id}"
-    if not store.claim_key(ctx.db, key):
-        return error("business_rule", "Этот ответ уже отправлен.", "Повторная отправка запрещена.")
-    state["done_keys"].append(key)
-    store.save_state(ctx.db, state)
-
     draft = pending.get("card", {}).get("draft") or card["draft"]
-    polite_name = " ".join(author["name"].split()[1:]) or author["name"]
-    text = f"Уважаемый(ая) {polite_name}!\n\n{draft}"
-    recipient = author.get("email") or author.get("postal_address")
-    store.add_outbox(ctx.db, state["session_id"], appeal["appeal_id"], action_id, state["operator_id"], recipient, text)
-    store.add_case(
-        ctx.db, appeal["author_id"], appeal["appeal_id"], ctx.settings.current_date().isoformat(), card["category"],
-        card["reason"] or "", "Заявителю направлен ответ. Источники: " + ", ".join(card["source_ids"]),
-    )
+    name = author.get("name") or ""
+    polite_name = " ".join(name.split()[1:]) or name or "заявитель"
+    reply = {
+        "session_id": state["session_id"], "appeal_id": appeal["appeal_id"], "action_id": action_id,
+        "operator_id": state["operator_id"], "recipient": pii.return_address(author),
+        "text": f"Уважаемый(ая) {polite_name}!\n\n{draft}",
+    }
+    case = {
+        "author_id": appeal["author_id"], "appeal_id": appeal["appeal_id"],
+        "date": ctx.settings.current_date().isoformat(), "category": card["category"], "summary": card["reason"] or "",
+        "outcome": "Заявителю направлен ответ. Источники: " + ", ".join(card["source_ids"]),
+    }
+    # One appeal gets one reply. The key, the reply and the case go to the database in one transaction.
+    if not store.send_reply(ctx.db, key, reply, case) and earlier_reply(ctx.db, state):
+        state["status"] = "done"
+        return error("business_rule", "Ответ по этому обращению уже отправлен.", "Повторная отправка запрещена.")
+    # Here the reply is in the outbox: sent now, or sent by this action before a crash.
     state["status"] = "done"
-    return {"sent": True, "recipient": f"{pii.short_name(author['name'])}, {pii.short_address(author)}"}
+    if key not in state["done_keys"]:
+        state["done_keys"].append(key)
+    return {"sent": True, "recipient": f"{pii.short_name(name)}, {pii.short_address(author)}"}
 
 
 def appeal_escalate(args: EscalateArgs, ctx: Ctx) -> dict:
@@ -412,20 +428,24 @@ def _explain(e: ValidationError) -> str:
 
 
 def _run_once(tool: Tool, args: BaseModel, ctx: Ctx) -> dict:
-    pool = ThreadPoolExecutor(max_workers=1)
+    hint = "Повторите вызов один раз. Если ошибка повторится, вызовите appeal_escalate."
+    pool = None
     try:
-        result = pool.submit(tool.run, args, ctx).result(timeout=tool.timeout_s)
+        if tool.kind == "action":
+            # An action runs to its end. A timeout must not report a failure for a send that completes later.
+            result = tool.run(args, ctx)
+        else:
+            pool = ThreadPoolExecutor(max_workers=1)
+            result = pool.submit(tool.run, args, ctx).result(timeout=tool.timeout_s)
     except TimeoutError:
-        return error("service_failure", f"Инструмент {tool.name} не ответил за отведённое время.",
-                     "Повторите вызов один раз. Если ошибка повторится, вызовите appeal_escalate.")
+        return error("service_failure", f"Инструмент {tool.name} не ответил за отведённое время.", hint)
     except Exception as e:
-        return error("service_failure", f"Сбой инструмента {tool.name}: {type(e).__name__}.",
-                     "Повторите вызов один раз. Если ошибка повторится, вызовите appeal_escalate.")
+        return error("service_failure", f"Сбой инструмента {tool.name}: {type(e).__name__}.", hint)
     finally:
-        pool.shutdown(wait=False)
+        if pool:
+            pool.shutdown(wait=False)
     if not isinstance(result, dict):
-        return error("service_failure", f"Инструмент {tool.name} вернул ответ в неизвестном формате.",
-                     "Повторите вызов один раз. Если ошибка повторится, вызовите appeal_escalate.")
+        return error("service_failure", f"Инструмент {tool.name} вернул ответ в неизвестном формате.", hint)
     return result
 
 

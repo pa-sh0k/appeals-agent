@@ -164,13 +164,6 @@ def get_trace(db: str, session_id: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def claim_key(db: str, key: str) -> bool:
-    """Save an idempotency key. Return False if the key is already there."""
-    with connect(db) as conn:
-        cur = conn.execute("INSERT OR IGNORE INTO idem_keys (key, created) VALUES (?, ?)", (key, now()))
-        return cur.rowcount == 1
-
-
 def get_saved(db: str, key: str) -> dict | None:
     """Return the answer that was saved for an idempotency key."""
     with connect(db) as conn:
@@ -186,14 +179,25 @@ def save_result(db: str, key: str, result: dict) -> None:
         )
 
 
-def add_outbox(db: str, session_id: str, appeal_id: str, action_id: str, operator_id: str,
-               recipient: str, text: str) -> None:
+def send_reply(db: str, key: str, reply: dict, case: dict) -> bool:
+    """Save the idempotency key, the reply and the case in one transaction: all rows or no rows.
+    Return False and write nothing if the appeal already has a reply."""
     with connect(db) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM outbox WHERE appeal_id = ?", (reply["appeal_id"],)).fetchone():
+            return False
+        conn.execute("INSERT INTO idem_keys (key, created) VALUES (?, ?)", (key, now()))
         conn.execute(
             "INSERT INTO outbox (session_id, appeal_id, action_id, operator_id, recipient, text, sent_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (session_id, appeal_id, action_id, operator_id, recipient, text, now()),
+            " VALUES (:session_id, :appeal_id, :action_id, :operator_id, :recipient, :text, :sent_at)",
+            {**reply, "sent_at": now()},
         )
+        conn.execute(
+            "INSERT INTO cases (author_id, appeal_id, date, category, summary, outcome)"
+            " VALUES (:author_id, :appeal_id, :date, :category, :summary, :outcome)",
+            case,
+        )
+    return True
 
 
 def get_outbox(db: str, appeal_id: str | None = None) -> list[dict]:

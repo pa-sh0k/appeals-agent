@@ -129,12 +129,52 @@ def test_failed_send_is_not_repeated_and_goes_to_a_person(make_harness, monkeypa
         raise OSError("mail service is down")
 
     with monkeypatch.context() as patch:
-        patch.setattr(store, "add_outbox", broken)
+        patch.setattr(store, "send_reply", broken)
         failed = harness.confirm(sid, OP, action_id, "approve")
     assert failed["status"] == "answer" and "не отправлен" in failed["text"] and "mail service" not in failed["text"]
     assert failed["card"]["needs_human"] is True and harness.get_state(sid, OP)["status"] == "needs_human"
     again = harness.confirm(sid, OP, action_id, "approve")
-    assert "не завершилась" in again["text"] and store.get_outbox(harness.db) == []
+    assert again["error"]["code"] == "wrong_action" and store.get_outbox(harness.db) == []
+
+
+def test_one_appeal_gets_one_reply_from_two_sessions(make_harness):
+    harness, model = make_harness(NORMAL_SCRIPT + NORMAL_SCRIPT[:-1] + [call("appeal_send_reply"), say("Не отправлено.")])
+    first = harness.create_session(OP, "T-001")
+    result = harness.handle_message(first, OP, "Обработай обращение")
+    harness.confirm(first, OP, result["pending"]["action_id"], "approve")
+    second = harness.create_session("op-2", "T-001")
+    result = harness.handle_message(second, "op-2", "Обработай обращение")
+    assert result["status"] == "answer" and result["pending"] is None
+    assert ("guard", "appeal_send_reply") in kinds(harness, second)
+    assert len(store.get_outbox(harness.db, "T-001")) == 1
+
+
+def test_crash_after_the_send_is_repaired_and_never_sends_twice(make_harness, settings):
+    harness, _, sid, result = to_pending(make_harness)
+    action_id = result["pending"]["action_id"]
+
+    class Killed(BaseException):
+        pass
+
+    def die(*args):
+        raise Killed()
+
+    original = store.save_state
+    store.save_state = lambda db, state: die() if state["status"] == "done" else original(db, state)
+    try:
+        harness.confirm(sid, OP, action_id, "approve")
+    except Killed:
+        pass
+    finally:
+        store.save_state = original
+    assert len(store.get_outbox(harness.db)) == 1
+    restarted = Harness(settings, model=FakeModel([call("appeal_send_reply"), say("Готово.")]), data_dir=TEST_DATA)
+    assert restarted.get_state(sid, OP)["status"] == "needs_confirmation"
+    again = restarted.confirm(sid, OP, action_id, "approve")
+    assert "уже отправлен" in again["text"] and again["pending"] is None
+    assert restarted.get_state(sid, OP)["status"] == "done"
+    restarted.handle_message(sid, OP, "Отправь ответ ещё раз")
+    assert restarted.get_state(sid, OP)["pending"] is None and len(store.get_outbox(restarted.db)) == 1
 
 
 # Guards for the action
@@ -314,5 +354,30 @@ def test_trace_has_a_row_for_each_step_with_tokens_and_no_personal_data(make_har
 
 def test_operator_message_is_masked_before_it_goes_to_the_model(make_harness):
     harness, model, sid = start(make_harness, [say("Принято.")])
-    harness.handle_message(sid, OP, "Позвони заявителю на +7 900 555-01-23")
-    assert "[ТЕЛЕФОН]" in model.inputs[0][-1]["content"] and "555-01-23" not in json.dumps(model.inputs[0])
+    harness.handle_message(sid, OP, "Ответь Смирновой Ольге Петровне, телефон +7 900 555-01-23")
+    sent = json.dumps(model.inputs[0], ensure_ascii=False)
+    assert "[ТЕЛЕФОН]" in model.inputs[0][-1]["content"] and "555-01-23" not in sent
+    assert "Смирнов" not in sent and "Смирнов" not in json.dumps(harness.get_state(sid, OP), ensure_ascii=False)
+
+
+def test_tool_call_with_no_result_after_a_crash_is_closed(make_harness):
+    harness, model, sid = start(make_harness, [say("Продолжаю.")])
+    state = harness.get_state(sid, OP)
+    state["messages"].append({"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c-1", "type": "function", "function": {"name": "appeal_read", "arguments": "{}"}}]})
+    store.save_state(harness.db, state)
+    harness.handle_message(sid, OP, "Продолжай")
+    messages = model.inputs[0]
+    roles = [m["role"] for m in messages]
+    assert roles[-3:] == ["assistant", "tool", "user"] and messages[-2]["tool_call_id"] == "c-1"
+    assert "service_failure" in messages[-2]["content"]
+
+
+def test_model_failure_keeps_the_status_true(make_harness):
+    def broken(messages):
+        raise LLMError("fake: timeout")
+
+    harness, model, sid = start(make_harness, [
+        call("appeal_read"), call("appeal_escalate", reason="Нужен человек для проверки."), broken])
+    harness.handle_message(sid, OP, "Обработай обращение")
+    assert harness.get_state(sid, OP)["status"] == "needs_human"

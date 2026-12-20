@@ -149,6 +149,16 @@ def test_needs_human_rules(ctx):
     assert triage(ctx)["needs_human_reasons"] == ["в обращении нет адреса для ответа"]
 
 
+def test_appeal_with_no_surname_goes_to_a_person(ctx):
+    # 59-ФЗ, статья 11, часть 1: no reply when the surname or the postal address is not given.
+    with store.connect(ctx.db) as conn:
+        conn.execute("INSERT INTO appeals VALUES (?, ?, ?, ?, ?, ?)", (
+            "T-900", "C-900", "2026-12-14", "почта",
+            json.dumps({"author_id": "C-900", "name": None, "email": "a@example.org"}), "Какой срок проверки?"))
+    ctx.state["appeal_id"] = "T-900"
+    assert triage(ctx)["needs_human_reasons"] == ["в обращении не указана фамилия автора"]
+
+
 def test_triage_reason_is_masked(ctx):
     run(ctx, "appeal_read")
     run(ctx, "appeal_set_triage", category="ndfl", priority="normal", confidence="high",
@@ -216,12 +226,12 @@ def test_escalate_marks_the_appeal_for_a_person(ctx):
 # The action
 
 def test_send_guard_needs_a_draft_and_no_person_flag(ctx):
-    assert "черновика" in T.send_guard(ctx.state)["error"]["message"]
+    assert "черновика" in T.send_guard(ctx.state, ctx.db)["error"]["message"]
     triage(ctx)
     ctx.state["card"]["draft"] = DRAFT
-    assert T.send_guard(ctx.state) is None
+    assert T.send_guard(ctx.state, ctx.db) is None
     run(ctx, "appeal_escalate", reason="Нужен специалист по вычетам.")
-    guard = T.send_guard(ctx.state)
+    guard = T.send_guard(ctx.state, ctx.db)
     assert guard["error"]["type"] == "business_rule" and "человек" in guard["error"]["message"]
 
 
@@ -237,9 +247,50 @@ def test_send_adds_the_salutation_and_runs_one_time_for_one_key(ctx):
     assert ctx.state["status"] == "done" and ctx.state["done_keys"] == ["s-1:a1"]
     assert store.get_cases(ctx.db, "C-T1")[1] == 2
 
+    # The same action again (a crash before the state was saved): no new letter, the result says what happened.
     ctx.state["status"] = "needs_confirmation"
+    assert run(ctx, "appeal_send_reply")["sent"] is True and len(store.get_outbox(ctx.db, "T-001")) == 1
+    # Another action for the same appeal: refused.
+    ctx.state["status"] = "needs_confirmation"
+    ctx.state["pending"] = {"action_id": "a2", "idem_key": "s-1:a2", "card": {"draft": DRAFT}}
     again = run(ctx, "appeal_send_reply")
     assert again["error"]["type"] == "business_rule" and len(store.get_outbox(ctx.db, "T-001")) == 1
+
+
+def test_send_writes_all_rows_or_no_rows(ctx, monkeypatch):
+    triage(ctx)
+    ctx.state["card"].update(draft=DRAFT, source_ids=["ndfl-desk-audit"])
+    ctx.state["pending"] = {"action_id": "a1", "idem_key": "s-1:a1", "card": {"draft": DRAFT}}
+    real = store.send_reply
+
+    def broken_case(db, key, reply, case):
+        return real(db, key, reply, {k: v for k, v in case.items() if k != "outcome"})
+
+    monkeypatch.setattr(store, "send_reply", broken_case)
+    result = run(ctx, "appeal_send_reply")
+    assert result["error"]["type"] == "service_failure" and ctx.state["status"] != "done"
+    assert store.get_outbox(ctx.db) == [] and store.get_cases(ctx.db, "C-T1")[1] == 1
+    # The rollback left no key, so the same key can be used again.
+    assert real(ctx.db, "s-1:a1", {"session_id": "s-1", "appeal_id": "T-001", "action_id": "a1",
+                                               "operator_id": "op-1", "recipient": "x", "text": "t"},
+                            {"author_id": "C-T1", "appeal_id": "T-001", "date": "2026-12-20", "category": "ndfl",
+                             "summary": "", "outcome": ""}) is True
+
+
+def test_slow_send_is_not_cut_by_the_tool_timeout(ctx, monkeypatch):
+    triage(ctx)
+    ctx.state["card"].update(draft=DRAFT, source_ids=["ndfl-desk-audit"])
+    ctx.state["pending"] = {"action_id": "a1", "idem_key": "s-1:a1", "card": {"draft": DRAFT}}
+    real = store.send_reply
+
+    def slow(*args):
+        time.sleep(0.3)
+        return real(*args)
+
+    monkeypatch.setattr(store, "send_reply", slow)
+    tools = {**T.TOOLS, T.SEND_TOOL: replace(T.TOOLS[T.SEND_TOOL], timeout_s=0.05)}
+    result = T.call_tool(tools, T.SEND_TOOL, "{}", ctx)
+    assert result["sent"] is True and len(store.get_outbox(ctx.db)) == 1
 
 
 # Timeouts and retries

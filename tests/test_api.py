@@ -305,4 +305,4 @@ def test_restart_in_the_middle_of_a_step_closes_the_open_call(make_client, api_s
     calls = [c["id"] for m in sent for c in m.get("tool_calls", [])]
     results = [m["tool_call_id"] for m in sent if m["role"] == "tool"]
     assert calls == results
-    assert "перезапущен" in [m for m in sent if m["role"] == "tool"][0]["content"]
+    assert "прерван сбоем" in [m for m in sent if m["role"] == "tool"][0]["content"]
