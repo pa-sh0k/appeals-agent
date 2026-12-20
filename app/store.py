@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-TRACE_TEXT_LIMIT = 4000
+TRACE_TEXT_LIMIT = 8000
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (

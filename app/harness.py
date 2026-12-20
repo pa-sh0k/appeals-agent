@@ -23,6 +23,10 @@ def new_state(session_id: str, operator_id: str, appeal_id: str) -> dict:
     }
 
 
+def _usage() -> dict:
+    return {"steps": 0, "tool_calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "duration_ms": 0}
+
+
 def _same(raw: str) -> str:
     """Arguments in one form, so the loop guard can compare two calls."""
     try:
@@ -286,7 +290,7 @@ class Harness:
         appeal = store.get_appeal(self.db, state["appeal_id"])
         return {
             "request_id": request_id, "started": time.monotonic(), "author_name": appeal["author"].get("name"),
-            "usage": {"steps": 0, "tool_calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "duration_ms": 0},
+            "usage": _usage(),
         }
 
     def _trace(self, state: dict, run: dict, kind: str, name: str, **fields) -> None:
@@ -314,6 +318,6 @@ class Harness:
     def _error(self, state: dict | None, request_id: str, code: str, message: str, usage: dict | None = None) -> dict:
         return {
             "status": "error", "text": message, "card": state["card"] if state else None,
-            "pending": state["pending"] if state else None, "request_id": request_id, "usage": usage or {},
+            "pending": state["pending"] if state else None, "request_id": request_id, "usage": usage or _usage(),
             "error": {"code": code, "message": message},
         }

@@ -138,7 +138,9 @@ def main() -> None:
     if args.command == "trace":
         store.init(settings.db_path)
         session_id = args.session or store.last_session_id(settings.db_path)
-        for row in store.get_trace(settings.db_path, session_id) if session_id else []:
+        rows = store.get_trace(settings.db_path, session_id) if session_id else []
+        print(f"trace of session {session_id}: {len(rows)} rows")
+        for row in rows:
             print(format_row(row, args.full))
         return
 
