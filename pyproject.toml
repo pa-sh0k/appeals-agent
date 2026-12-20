@@ -1,0 +1,21 @@
+[project]
+name = "appeals-agent"
+version = "0.1.0"
+description = "An agent that helps an operator to process citizen appeals to the tax service"
+requires-python = ">=3.12"
+dependencies = [
+    "openai>=1.50",
+    "pydantic>=2.7",
+    "python-dotenv>=1.0",
+    "pyyaml>=6.0",
+    "snowballstemmer>=2.2",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
