@@ -396,3 +396,37 @@ def test_text_with_tool_calls_is_the_reason_in_the_trace_when_no_hidden_reasonin
                for m in history)
     later_context = model.inputs[2]
     assert any(m["role"] == "assistant" and m["content"] == "Ищу нормы о вычете." for m in later_context)
+
+
+def test_why_is_the_reason_of_each_tool_row_and_of_a_model_row_with_no_other_reason(make_harness):
+    read = {**reply(calls=[("appeal_read", {"why": "Читаю обращение, чтобы понять вопрос."})]), "reasoning": ""}
+    two = {**reply(calls=[("appeal_set_triage", {"why": "Сохраняю категорию.", "category": "ndfl", "priority": "normal",
+                                                 "confidence": "high", "reason": "Вопрос о вычете."}),
+                          ("kb_search", {"why": "Ищу нормы о вычете.", "query": "налоговый вычет"})]),
+           "reasoning": ""}
+    hidden = {**reply(calls=[("kb_search", {"why": "Ищу ещё.", "query": "имущественный вычет"})]), "reasoning": "скрыто"}
+    harness, _, sid = start(make_harness, [read, two, hidden, {**say("Готово."), "reasoning": ""}])
+    harness.handle_message(sid, OP, "Обработай обращение")
+    trace = store.get_trace(harness.db, sid)
+    assert [r["reasoning"] for r in trace if r["kind"] == "model"] == [
+        "appeal_read: Читаю обращение, чтобы понять вопрос.",
+        "appeal_set_triage: Сохраняю категорию.\nkb_search: Ищу нормы о вычете.", "скрыто", ""]
+    assert [r["reasoning"] for r in trace if r["kind"] == "tool"] == [
+        "Читаю обращение, чтобы понять вопрос.", "Сохраняю категорию.", "Ищу нормы о вычете.", "Ищу ещё."]
+
+
+def test_loop_guard_does_not_count_the_reason_as_a_part_of_the_call(make_harness):
+    script = [call("kb_search", query="вычет", why=f"Ищу нормы, попытка {n}.") for n in (1, 2, 3)]
+    harness, model, sid = start(make_harness, script + [say("не должно выполниться")])
+    assert "три раза подряд" in harness.handle_message(sid, OP, "Найди норму")["text"]
+    assert [r["error"] for r in store.get_trace(harness.db, sid) if r["kind"] == "guard"] == ["loop"]
+
+
+def test_send_request_with_no_why_is_an_error_and_makes_no_pending_action(make_harness):
+    no_why = call("appeal_send_reply")
+    no_why["tool_calls"][0]["arguments"] = "{}"
+    harness, model, sid = start(make_harness, NORMAL_SCRIPT[:4] + [no_why, say("Исправлю вызов.")])
+    result = harness.handle_message(sid, OP, "Обработай обращение")
+    assert result["status"] == "answer" and harness.get_state(sid, OP)["pending"] is None
+    row = [r for r in store.get_trace(harness.db, sid) if r["name"] == "appeal_send_reply"][-1]
+    assert row["kind"] == "tool" and "why: обязательный аргумент не указан" in row["error"]

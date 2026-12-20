@@ -8,8 +8,11 @@ from app import store
 from app import tools as T
 
 
+WHY = '{"why": "Тест."}'
+
+
 def run(ctx, name, **args):
-    return T.call_tool(T.TOOLS, name, json.dumps(args, ensure_ascii=False), ctx)
+    return T.call_tool(T.TOOLS, name, json.dumps({"why": "Тест.", **args}, ensure_ascii=False), ctx)
 
 
 def triage(ctx, category="ndfl", confidence="high"):
@@ -42,6 +45,9 @@ def test_invalid_arguments_come_back_as_data_with_what_is_wrong(ctx):
          "category: недопустимое значение, допустимо: 'ndfl'"),
         (("appeal_save_draft", '{"text": "' + "т" * 60 + '", "source_ids": []}'), "source_ids: в списке меньше 1"),
         (("appeal_escalate", '{"reason": "мало"}'), "reason: строка короче 10 символов"),
+        (("appeal_read", "{}"), "why: обязательный аргумент не указан"),
+        (("appeal_read", '{"why": "ок"}'), "why: строка короче 3 символов"),
+        (("appeal_send_reply", '{"query": "вычет"}'), "why: обязательный аргумент не указан"),
     ]
     for (name, raw), expected in cases:
         result = T.call_tool(T.TOOLS, name, raw, ctx)
@@ -50,8 +56,16 @@ def test_invalid_arguments_come_back_as_data_with_what_is_wrong(ctx):
         assert result["error"]["hint"]
 
 
+def test_each_tool_takes_the_reason_for_the_call_as_its_first_required_argument():
+    for schema in T.schemas(T.TOOLS):
+        parameters = schema["function"]["parameters"]
+        assert parameters["required"][0] == "why" and list(parameters["properties"])[0] == "why"
+        why = parameters["properties"]["why"]
+        assert why["minLength"] == 3 and why["maxLength"] == 300 and "зачем" in why["description"]
+
+
 def test_unknown_tool_is_an_error_with_the_list_of_tools(ctx):
-    result = T.call_tool(T.TOOLS, "appeal_delete", "{}", ctx)
+    result = T.call_tool(T.TOOLS, "appeal_delete", WHY, ctx)
     assert result["error"]["type"] == "invalid_arguments"
     assert "appeal_read" in result["error"]["hint"]
 
@@ -112,8 +126,8 @@ def test_kb_search_has_a_limit_of_three_searches_in_one_request(ctx):
 
 def test_failed_search_does_not_use_the_search_limit(ctx):
     broken = T.with_fault(T.TOOLS, "kb_search", "timeout", 3)
-    assert T.call_tool(broken, "kb_search", '{"query": "вычет"}', ctx)["error"]["type"] == "service_failure"
-    assert T.call_tool(broken, "kb_search", '{"query": "вычет"}', ctx)["searches_left"] == 2
+    assert T.call_tool(broken, "kb_search", '{"why": "Тест.", "query": "вычет"}', ctx)["error"]["type"] == "service_failure"
+    assert T.call_tool(broken, "kb_search", '{"why": "Тест.", "query": "вычет"}', ctx)["searches_left"] == 2
 
 
 # State tools and the rules that the code decides
@@ -289,7 +303,7 @@ def test_slow_send_is_not_cut_by_the_tool_timeout(ctx, monkeypatch):
 
     monkeypatch.setattr(store, "send_reply", slow)
     tools = {**T.TOOLS, T.SEND_TOOL: replace(T.TOOLS[T.SEND_TOOL], timeout_s=0.05)}
-    result = T.call_tool(tools, T.SEND_TOOL, "{}", ctx)
+    result = T.call_tool(tools, T.SEND_TOOL, WHY, ctx)
     assert result["sent"] is True and len(store.get_outbox(ctx.db)) == 1
 
 
@@ -302,7 +316,7 @@ def tools_with(name, fn, **changes):
 def test_slow_tool_becomes_a_service_failure_and_does_not_block(ctx):
     slow = tools_with("kb_search", lambda args, ctx: time.sleep(2), timeout_s=0.05)
     started = time.monotonic()
-    result = T.call_tool(slow, "kb_search", '{"query": "вычет"}', ctx)
+    result = T.call_tool(slow, "kb_search", '{"why": "Тест.", "query": "вычет"}', ctx)
     assert result["error"]["type"] == "service_failure" and "не ответил" in result["error"]["message"]
     assert time.monotonic() - started < 1
 
@@ -310,7 +324,7 @@ def test_slow_tool_becomes_a_service_failure_and_does_not_block(ctx):
 def test_exception_in_a_tool_becomes_a_service_failure_with_no_stack_trace(ctx):
     def broken(args, ctx):
         raise RuntimeError("secret internal detail")
-    result = T.call_tool(tools_with("appeal_read", broken), "appeal_read", "{}", ctx)
+    result = T.call_tool(tools_with("appeal_read", broken), "appeal_read", WHY, ctx)
     assert result["error"]["type"] == "service_failure"
     assert "RuntimeError" in result["error"]["message"] and "secret" not in json.dumps(result)
 
@@ -325,16 +339,16 @@ def test_code_retries_a_read_tool_two_times(ctx):
         return {"found": 0, "shown": 0, "results": [], "hint": ""}
 
     tools = tools_with("kb_search", flaky)
-    result = T.call_tool(tools, "kb_search", '{"query": "вычет"}', ctx, lambda failed, pause: retries.append(pause))
+    result = T.call_tool(tools, "kb_search", '{"why": "Тест.", "query": "вычет"}', ctx, lambda failed, pause: retries.append(pause))
     assert "error" not in result and len(attempts) == 3 and len(retries) == 2
 
     attempts.clear()
     always = tools_with("kb_search", lambda args, ctx: (_ for _ in ()).throw(TimeoutError()))
-    assert T.call_tool(always, "kb_search", '{"query": "вычет"}', ctx)["error"]["type"] == "service_failure"
+    assert T.call_tool(always, "kb_search", '{"why": "Тест.", "query": "вычет"}', ctx)["error"]["type"] == "service_failure"
 
 
 def test_code_never_retries_an_action_or_a_state_write(ctx):
-    for name, raw in (("appeal_send_reply", "{}"), ("appeal_escalate", '{"reason": "Нужен специалист."}')):
+    for name, raw in (("appeal_send_reply", WHY), ("appeal_escalate", '{"why": "Тест.", "reason": "Нужен специалист."}')):
         attempts = []
 
         def failing(args, ctx):
@@ -348,5 +362,5 @@ def test_code_never_retries_an_action_or_a_state_write(ctx):
 def test_validation_errors_are_not_retried(ctx):
     attempts = []
     tools = tools_with("kb_search", lambda args, ctx: attempts.append(1))
-    T.call_tool(tools, "kb_search", '{"query": ""}', ctx)
+    T.call_tool(tools, "kb_search", '{"why": "Тест.", "query": ""}', ctx)
     assert attempts == []
