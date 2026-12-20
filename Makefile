@@ -18,3 +18,29 @@ demo-error:
 
 trace:
 	uv run python -m app.cli trace
+
+# Project: quality evaluation, comparison of modes and cost.
+
+.PHONY: evals evals-report search-eval compare labels labels-agreement cost
+
+evals:
+	uv run python -m evals.run
+	uv run python -m evals.report
+
+evals-report:
+	uv run python -m evals.report
+
+search-eval:
+	uv run python -m evals.search_eval
+
+compare:
+	uv run python -m compare.run
+
+labels:
+	uv run python -m evals.labels
+
+labels-agreement:
+	uv run python -m evals.agreement
+
+cost:
+	uv run python -m app.views $(SESSION)
