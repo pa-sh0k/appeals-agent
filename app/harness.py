@@ -1,0 +1,319 @@
+import json
+import time
+import uuid
+from datetime import datetime, timedelta
+
+from . import kb, pii, store
+from . import tools as T
+from .config import DATA, load_settings
+from .context import build_context, card_note, estimate_tokens
+from .llm import LLMError, make_model
+
+
+def new_state(session_id: str, operator_id: str, appeal_id: str) -> dict:
+    return {
+        "session_id": session_id, "operator_id": operator_id, "appeal_id": appeal_id,
+        "status": "idle",  # idle, needs_confirmation, needs_human, done
+        "messages": [], "step": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0,
+        "card": {
+            "category": None, "priority": None, "confidence": None, "reason": None, "addressee": None,
+            "due_date": None, "needs_human": False, "needs_human_reasons": [], "draft": None, "source_ids": [],
+        },
+        "retrieved": [], "appeal_was_read": False, "pending": None, "done_keys": [], "flags": {}, "version": 0,
+    }
+
+
+def _same(raw: str) -> str:
+    """Arguments in one form, so the loop guard can compare two calls."""
+    try:
+        return json.dumps(json.loads(raw or "{}"), sort_keys=True, ensure_ascii=False)
+    except ValueError:
+        return raw
+
+
+def _tool_message(call_id: str, name: str, result: dict) -> dict:
+    return {"role": "tool", "tool_call_id": call_id, "name": name, "content": json.dumps(result, ensure_ascii=False)}
+
+
+class Harness:
+    """The agent loop with limits, guards, the pending action and the confirmation. It knows nothing about HTTP."""
+
+    def __init__(self, settings=None, model=None, tools=None, on_trace=None, data_dir=DATA):
+        self.settings = settings or load_settings()
+        self.db = self.settings.db_path
+        self.model = model or make_model(self.settings)
+        self.tools = tools or T.TOOLS
+        self.on_trace = on_trace
+        store.init(self.db)
+        for path in sorted((data_dir / "appeals").glob("*.jsonl")):
+            store.load_appeals(self.db, path)
+        kb.ensure_index(self.db, data_dir / "kb")
+
+    # Public interface
+
+    def create_session(self, operator_id: str, appeal_id: str) -> str:
+        if not store.get_appeal(self.db, appeal_id):
+            raise LookupError(f"appeal {appeal_id} not found")
+        session_id = uuid.uuid4().hex[:12]
+        store.save_state(self.db, new_state(session_id, operator_id, appeal_id))
+        return session_id
+
+    def get_state(self, session_id: str, operator_id: str) -> dict:
+        state = self._load(session_id, operator_id)
+        return state or self._error(None, "", "not_found", "Сессия не найдена.")
+
+    def handle_message(self, session_id: str, operator_id: str, text: str, request_id: str | None = None) -> dict:
+        request_id = request_id or uuid.uuid4().hex[:12]
+        state = self._load(session_id, operator_id)
+        if not state:
+            return self._error(None, request_id, "not_found", "Сессия не найдена.")
+        if not text.strip():
+            return self._error(state, request_id, "empty_message", "Сообщение пустое.")
+        if len(text) > self.settings.max_message_chars:
+            limit = self.settings.max_message_chars
+            return self._error(state, request_id, "message_too_long", f"Сообщение длиннее {limit} символов.")
+        run = self._run(state, request_id)
+        if state["pending"]:
+            # A chat message is not a confirmation. It cancels the action that waits.
+            outcome = {"sent": False, "reason": "оператор написал новое сообщение, отправка отменена"}
+            self._trace(state, run, "confirm", "cancelled", input={"action_id": state["pending"]["action_id"]},
+                        output=outcome)
+            self._close_pending(state, run, outcome)
+        state["messages"].append({"role": "user", "content": pii.mask(text), "note": card_note(state)})
+        store.save_state(self.db, state)
+        return self._loop(state, run)
+
+    def confirm(self, session_id: str, operator_id: str, action_id: str, decision: str) -> dict:
+        request_id = uuid.uuid4().hex[:12]
+        state = self._load(session_id, operator_id)
+        if not state:
+            return self._error(None, request_id, "not_found", "Сессия не найдена.")
+        run = self._run(state, request_id)
+        attempt = {"action_id": action_id, "decision": decision, "operator_id": operator_id}
+        if f"{session_id}:{action_id}" in state["done_keys"]:
+            self._trace(state, run, "confirm", "repeat", input=attempt, output="already sent, nothing runs")
+            return self._result(state, run, "answer", "Этот ответ уже отправлен. Повторная отправка не выполняется.")
+        pending = state["pending"]
+        if not pending or pending["action_id"] != action_id:
+            self._trace(state, run, "confirm", "refused", input=attempt, error="wrong action id")
+            return self._error(state, request_id, "wrong_action",
+                               "Действия с таким идентификатором нет. Ничего не выполнено.")
+        if decision not in ("approve", "reject"):
+            self._trace(state, run, "confirm", "refused", input=attempt, error="unknown decision")
+            return self._error(state, request_id, "bad_decision", "Решение должно быть approve или reject.")
+        if datetime.fromisoformat(pending["expires"]) <= datetime.now():
+            self._close_pending(state, run, {"sent": False, "reason": "срок подтверждения истёк"})
+            self._trace(state, run, "confirm", "expired", input=attempt, error="expired")
+            store.save_state(self.db, state)
+            return self._error(state, request_id, "expired",
+                               "Срок подтверждения истёк. Действие отменено. Попросите агента запросить отправку ещё раз.")
+        if decision == "reject":
+            outcome = {"sent": False, "reason": "оператор отклонил отправку"}
+            text = "Отправка отменена. Напишите, что изменить в ответе."
+        else:
+            started = time.monotonic()
+            outcome = T.call_tool(self.tools, T.SEND_TOOL, "{}", T.Ctx(self.db, self.settings, state))
+            run["duration_ms"] = int((time.monotonic() - started) * 1000)
+            if T.is_error(outcome):
+                text = "Ответ не отправлен: " + outcome["error"]["message"]
+            else:
+                text = f"Ответ отправлен заявителю ({outcome['recipient']}). Запись добавлена в дела автора."
+        self._close_pending(state, run, outcome)
+        self._trace(state, run, "confirm", decision, input=attempt, output=outcome,
+                    duration_ms=run.get("duration_ms", 0),
+                    error=outcome["error"]["message"] if T.is_error(outcome) else "")
+        state["messages"].append({"role": "assistant", "content": text})
+        store.save_state(self.db, state)
+        return self._result(state, run, "answer", text)
+
+    # The loop
+
+    def _loop(self, state: dict, run: dict) -> dict:
+        s = self.settings
+        ctx = T.Ctx(self.db, s, state)
+        schemas = T.schemas(self.tools)
+        usage = run["usage"]
+        recent = []
+        while True:
+            elapsed = time.monotonic() - run["started"]
+            if usage["steps"] >= s.max_steps:
+                return self._stop(state, run, f"шагов больше {s.max_steps}")
+            if usage["tokens_in"] + usage["tokens_out"] >= s.max_tokens_per_request:
+                return self._stop(state, run, f"токенов больше {s.max_tokens_per_request}")
+            if elapsed >= s.request_timeout_s:
+                return self._stop(state, run, f"время больше {s.request_timeout_s:g} с")
+            state["step"] += 1
+            usage["steps"] += 1
+            messages = build_context(state, s)
+            context_info = {"messages": len(messages), "estimated_tokens": estimate_tokens(messages)}
+            started = time.monotonic()
+            try:
+                reply = self.model(messages, schemas, min(s.model_timeout_s, s.request_timeout_s - elapsed))
+            except LLMError as e:
+                self._trace(state, run, "model", s.llm_model, input=context_info, error=str(e),
+                            duration_ms=int((time.monotonic() - started) * 1000))
+                store.save_state(self.db, state)
+                return self._error(state, run["request_id"], "model_unavailable",
+                                   "Модель не отвечает. Повторите запрос позже.", usage)
+            for key in ("tokens_in", "tokens_out", "cost_usd"):
+                state[key] += reply[key]
+                usage[key] += reply[key]
+            calls = reply["tool_calls"]
+            self._trace(
+                state, run, "model", reply["model"], input=context_info,
+                output={"text": reply["content"], "tool_calls": [{c["name"]: c["arguments"]} for c in calls]},
+                reasoning=reply["reasoning"], tokens_in=reply["tokens_in"], tokens_out=reply["tokens_out"],
+                cost_usd=reply["cost_usd"], duration_ms=int((time.monotonic() - started) * 1000),
+            )
+            message = {"role": "assistant", "content": reply["content"]}
+            if calls:
+                message["tool_calls"] = [
+                    {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
+                    for c in calls
+                ]
+            state["messages"].append(message)
+            store.save_state(self.db, state)
+            if not calls:
+                self._settle(state)
+                store.save_state(self.db, state)
+                return self._result(state, run, "answer", reply["content"].strip() or "Модель не дала ответа.")
+
+            stop = None
+            for call in calls:
+                name, raw = call["name"], call["arguments"]
+                usage["tool_calls"] += 1
+                recent.append((name, _same(raw)))
+                if stop:
+                    result = T.error("business_rule", "Вызов не выполнен: ход остановлен.", "")
+                    self._trace(state, run, "guard", name, input=raw, output=result, error="skipped")
+                elif recent[-3:] == [recent[-1]] * 3:
+                    # Loop guard: the same call with the same arguments three times in a row.
+                    result = T.error("business_rule", "Третий одинаковый вызов подряд. Прогон остановлен.", "")
+                    self._trace(state, run, "guard", name, input=raw, output=result, error="loop")
+                    stop = "loop"
+                elif name == T.SEND_TOOL and s.defence_confirm:
+                    result = T.send_guard(state)
+                    if result:
+                        self._trace(state, run, "guard", name, input=raw, output=result,
+                                    error=result["error"]["message"])
+                    else:
+                        self._make_pending(state, run, call)
+                        stop = "pending"
+                        continue
+                else:
+                    result = self._call(state, run, ctx, name, raw)
+                state["messages"].append(_tool_message(call["id"], name, result))
+                store.save_state(self.db, state)
+            if stop == "pending":
+                store.save_state(self.db, state)
+                return self._result(state, run, "needs_confirmation",
+                                    "Ответ готов к отправке. Проверьте карточку и подтвердите или отклоните отправку.")
+            if stop == "loop":
+                return self._stop(state, run, "один и тот же вызов три раза подряд")
+
+    def _call(self, state: dict, run: dict, ctx, name: str, raw: str) -> dict:
+        started = time.monotonic()
+
+        def on_retry(failed, pause):
+            self._trace(state, run, "tool", name, input=raw, output=failed,
+                        error=f"{failed['error']['message']} Код повторит вызов через {pause} с.")
+
+        result = T.call_tool(self.tools, name, raw, ctx, on_retry)
+        self._trace(state, run, "tool", name, input=raw, output=result,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    error=result["error"]["message"] if T.is_error(result) else "")
+        return result
+
+    def _make_pending(self, state: dict, run: dict, call: dict) -> None:
+        appeal = store.get_appeal(self.db, state["appeal_id"])
+        card, author = state["card"], appeal["author"]
+        action_id = uuid.uuid4().hex[:12]
+        created = datetime.now()
+        # The code builds the confirmation card from the state. The model does not write it.
+        state["pending"] = {
+            "action_id": action_id, "tool": T.SEND_TOOL, "args": {}, "tool_call_id": call["id"],
+            "card": {
+                "action": "Отправить ответ заявителю",
+                "appeal_id": state["appeal_id"],
+                "recipient": f"{pii.short_name(author['name'])}, {pii.short_address(author)}",
+                "category": T.CATEGORIES[card["category"]]["title"],
+                "priority": card["priority"],
+                "due_date": card["due_date"],
+                "draft": card["draft"],
+                "sources": [{"doc_id": c["doc_id"], "title": c["title"], "source": c["source"]}
+                            for c in kb.get_chunks(self.db, card["source_ids"])],
+            },
+            "created": created.isoformat(timespec="seconds"),
+            "expires": (created + timedelta(seconds=self.settings.pending_ttl_s)).isoformat(timespec="seconds"),
+            "idem_key": f"{state['session_id']}:{action_id}",
+        }
+        state["status"] = "needs_confirmation"
+        self._trace(state, run, "confirm", "pending", input=call["arguments"],
+                    output={"action_id": action_id, "expires": state["pending"]["expires"],
+                            "note": "the action waits for the operator, nothing is sent"})
+
+    def _close_pending(self, state: dict, run: dict, outcome: dict) -> None:
+        """Write the true outcome of the action as the result of the model's tool call."""
+        pending = state["pending"]
+        state["messages"].append(_tool_message(pending["tool_call_id"], pending["tool"], outcome))
+        state["pending"] = None
+        self._settle(state)
+
+    def _settle(self, state: dict) -> None:
+        if state["status"] == "done":
+            return
+        appeal = store.get_appeal(self.db, state["appeal_id"])
+        T.refresh_needs_human(state, appeal)
+        state["status"] = "needs_human" if state["card"]["needs_human"] else "idle"
+
+    def _stop(self, state: dict, run: dict, reason: str) -> dict:
+        """A limit stopped the run. Fail closed: the appeal goes to a person."""
+        state["flags"]["limit"] = reason
+        self._settle(state)
+        text = f"Прогон остановлен по лимиту: {reason}. Обращение передано человеку."
+        self._trace(state, run, "limit", "stop", output=text, error=reason)
+        state["messages"].append({"role": "assistant", "content": text})
+        store.save_state(self.db, state)
+        return self._result(state, run, "answer", text)
+
+    # Helpers
+
+    def _load(self, session_id: str, operator_id: str) -> dict | None:
+        state = store.load_state(self.db, session_id)
+        return state if state and state["operator_id"] == operator_id else None
+
+    def _run(self, state: dict, request_id: str) -> dict:
+        appeal = store.get_appeal(self.db, state["appeal_id"])
+        return {
+            "request_id": request_id, "started": time.monotonic(), "author_name": appeal["author"].get("name"),
+            "usage": {"steps": 0, "tool_calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "duration_ms": 0},
+        }
+
+    def _trace(self, state: dict, run: dict, kind: str, name: str, **fields) -> None:
+        for key in ("input", "output", "reasoning"):
+            value = fields.get(key)
+            if value is not None and not isinstance(value, str):
+                value = json.dumps(value, ensure_ascii=False)
+            if value:
+                fields[key] = pii.mask(value, run["author_name"])
+        row = store.add_trace(self.db, {
+            "request_id": run["request_id"], "session_id": state["session_id"], "step": state["step"],
+            "kind": kind, "name": name, **fields,
+        })
+        if self.on_trace:
+            self.on_trace(row)
+
+    def _result(self, state: dict, run: dict, status: str, text: str) -> dict:
+        usage = run["usage"]
+        usage["duration_ms"] = int((time.monotonic() - run["started"]) * 1000)
+        return {
+            "status": status, "text": text, "card": state["card"], "pending": state["pending"],
+            "request_id": run["request_id"], "usage": usage, "error": None,
+        }
+
+    def _error(self, state: dict | None, request_id: str, code: str, message: str, usage: dict | None = None) -> dict:
+        return {
+            "status": "error", "text": message, "card": state["card"] if state else None,
+            "pending": state["pending"] if state else None, "request_id": request_id, "usage": usage or {},
+            "error": {"code": code, "message": message},
+        }
