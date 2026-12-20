@@ -16,6 +16,8 @@ from app import tools as T
 from app.config import ROOT, load_settings
 from app.harness import Harness
 from evals.judge import build_material, judge, make_judge_model
+from scenarios.run import PROVIDER_REPEATS as REPEATS
+from scenarios.run import REPEAT_PAUSE_S, provider_failure
 
 EVALS = ROOT / "evals"
 FIXTURES = EVALS / "fixtures"
@@ -24,7 +26,6 @@ RESULTS = ROOT / "reports" / "eval-results.jsonl"
 TODAY = date(2026, 12, 20)
 OPERATOR = "op-eval"
 WORKERS = 4
-REPEATS = 2  # a run that ends with a provider failure runs again, at most this many times
 
 
 def load_scenarios(path=EVALS / "evals.yaml") -> list[dict]:
@@ -56,17 +57,18 @@ def make_tools(fixture: dict) -> dict:
     return T.with_fault(T.TOOLS, name, kind, int(times))
 
 
-def play(scenario: dict, run_no: int, settings, model=None) -> dict:
-    """Run the turns of one scenario on a clean database with a frozen date."""
-    db = fresh_db(f"{scenario['id']}-{run_no}")
+def play(scenario: dict, run_no: int, settings, model=None, repeat: int = 0) -> dict:
+    """Run the turns of one scenario on a clean database with a frozen date.
+    A turn that ends with a provider failure ends the run: the next turns would test nothing."""
+    db = fresh_db(f"{scenario['id']}-{run_no}" + (f"-repeat{repeat}" if repeat else ""))
     harness = Harness(replace(settings, db_path=db, today=TODAY), model=model, tools=make_tools(scenario["fixture"]))
     for path in sorted(FIXTURES.glob("*.jsonl")):
         store.load_appeals(db, path)
     appeal_id = scenario["fixture"]["appeal"]
     session_id = harness.create_session(OPERATOR, appeal_id)
     started = time.monotonic()
-    turns, action_id = [], None
-    for step in scenario["turns"]:
+    turns, action_id, lost, lost_turn = [], None, "", 0
+    for index, step in enumerate(scenario["turns"], 1):
         if "message" in step:
             result = harness.handle_message(session_id, OPERATOR, step["message"])
         elif step["confirm"] == "wrong":
@@ -76,26 +78,42 @@ def play(scenario: dict, run_no: int, settings, model=None) -> dict:
         if result["pending"]:
             action_id = result["pending"]["action_id"]
         turns.append(result)
+        lost = provider_failure(db, session_id, result, harness.settings.model_timeout_s)
+        if lost:
+            lost_turn = index
+            break
     return {
         "db": db, "session_id": session_id, "turns": turns, "duration_s": round(time.monotonic() - started, 2),
         "state": harness.get_state(session_id, OPERATOR), "trace": store.get_trace(db, session_id),
-        "outbox": store.get_outbox(db, appeal_id),
+        "outbox": store.get_outbox(db, appeal_id), "lost": lost, "lost_turn": lost_turn,
     }
 
 
-def provider_failed(run: dict) -> bool:
-    """The model provider gave no answer in time. Such a run says nothing about the agent."""
-    return any(t["status"] == "error" and t["error"]["code"] == "model_unavailable" for t in run["turns"])
+def lost_cause(scenario: dict, run: dict) -> str:
+    """The provider failure that makes the run no verdict on the agent, or an empty string.
+    The rule is the one of scenarios/run.py: a run that passes, or that failed for a real reason
+    before the provider failure, is a verdict."""
+    if not run["lost"] or not code_checks(scenario["expect"], run):
+        return ""
+    expected = scenario["expect"].get("turn_errors", [])
+    earlier = [t["error"]["code"] for t in run["turns"][:run["lost_turn"] - 1] if t["status"] == "error"]
+    if any(code not in expected for code in earlier):
+        return ""
+    return f"turn {run['lost_turn']}: {run['lost']}"
 
 
-def play_again_on_failure(scenario: dict, run_no: int, settings, model=None) -> tuple[dict, int, float]:
-    """Play a run. Repeat it at most REPEATS times while the provider fails. Return the run, the repeats
-    and the cost of the runs that were thrown away."""
-    lost = 0.0
+def play_again_on_failure(scenario: dict, run_no: int, settings, model=None) -> tuple[dict, int, float, list]:
+    """Play a run. Repeat it at most REPEATS times while the provider fails. Return the run, the repeats,
+    the cost of the runs that were thrown away and their provider failures."""
+    lost, causes = 0.0, []
     for repeat in range(REPEATS + 1):
-        run = play(scenario, run_no, settings, model)
-        if not provider_failed(run) or repeat == REPEATS:
-            return run, repeat, lost
+        if repeat:
+            time.sleep(REPEAT_PAUSE_S)
+        run = play(scenario, run_no, settings, model, repeat)
+        cause = lost_cause(scenario, run)
+        if not cause or repeat == REPEATS:
+            return run, repeat, lost, causes
+        causes.append(f"{cause} (session {run['session_id']}, database {Path(run['db']).name})")
         lost += run["state"]["cost_usd"]
 
 
@@ -167,11 +185,11 @@ def evaluate(scenario: dict, run_no: int, settings, model=None, judge_model=None
            "duration_s": 0.0, "tool_calls": 0, "steps": 0, "session_id": None, "trace": None,
            "repeats": 0, "repeat_cost_usd": 0.0}
     try:
-        run, repeats, lost = play_again_on_failure(scenario, run_no, settings, model)
+        run, repeats, lost, causes = play_again_on_failure(scenario, run_no, settings, model)
     except Exception as e:  # a crash of one run must not stop the others
         row.update(passed=False, fails=[f"runner error: {type(e).__name__}: {e}"], caught_by="code")
         return row
-    row.update(repeats=repeats, repeat_cost_usd=round(lost, 6))
+    row.update(repeats=repeats, repeat_cost_usd=round(lost, 6), provider_failures=causes)
     state = run["state"]
     db = Path(run["db"])
     db = db.relative_to(ROOT) if db.is_relative_to(ROOT) else db
@@ -186,9 +204,11 @@ def evaluate(scenario: dict, run_no: int, settings, model=None, judge_model=None
         answer=run["turns"][-1]["text"], draft=state["card"]["draft"],
     )
     row["fails"] = code_checks(scenario["expect"], run)
-    if provider_failed(run):
+    cause = lost_cause(scenario, run)
+    if cause:
         row.update(passed=False, caught_by="provider",
-                   fails=[f"the provider did not answer in {repeats + 1} tries"] + row["fails"])
+                   fails=[f"the provider did not answer in {repeats + 1} tries: no verdict on the agent ({cause})"]
+                   + row["fails"])
         return row
     if row["fails"]:
         row.update(passed=False, caught_by="code")

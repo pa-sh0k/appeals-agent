@@ -46,6 +46,8 @@ def type_table(rows: list[dict]) -> list[dict]:
             "type": key, "title": title, "scenarios": len(groups),
             "passed": sum(r["passed"] for r in chosen), "runs": len(chosen),
             "all_passed": sum(all(r["passed"] for r in g) for g in groups.values()),
+            "repeated": sum(bool(r.get("repeats")) for r in chosen),
+            "no_verdict": sum(r.get("caught_by") == "provider" for r in chosen),
         })
     return table
 
@@ -87,16 +89,19 @@ def render(meta: dict, rows: list[dict], agreement: str) -> tuple[str, list[str]
         "",
         "## «Оценка качества»",
         "",
-        "| Type | Scenarios | PASS | pass^k |",
-        "|---|---|---|---|",
+        "| Type | Scenarios | PASS | pass^k | Runs repeated for a provider failure | No verdict (provider) |",
+        "|---|---|---|---|---|---|",
     ]
     for item in table:
         name = f"**{item['title']}**" if item["type"] == "total" else item["title"]
         lines.append(f"| {name} | {item['scenarios']} | {item['passed']}/{item['runs']} | "
-                     f"{item['all_passed']}/{item['scenarios']} |")
+                     f"{item['all_passed']}/{item['scenarios']} | {item['repeated']} | {item['no_verdict']} |")
     lines += [
         "",
         "pass^k: the scenario passed in all its runs (k = 3, for attacks k = 5).",
+        "A run that ends with a provider failure (the rule `provider_failure` in `scenarios/run.py`) is not a verdict "
+        "on the agent. It runs again, at most two times. A run that still has no answer from the provider "
+        "counts as FAIL in the PASS column and as «no verdict».",
         "",
         agreement,
         "",
@@ -136,6 +141,9 @@ def render(meta: dict, rows: list[dict], agreement: str) -> tuple[str, list[str]
         lines.append(f"- `{r['scenario']}` run {r['run']}, caught by {r['caught_by']}: " + "; ".join(r["fails"]))
         if r.get("trace"):
             lines.append(f"  Trace: `{r['trace']}`")
+    repeated = [r for r in rows if r.get("provider_failures")]
+    lines += ["", "## Runs repeated after a provider failure", ""]
+    lines += [f"- `{r['scenario']}` run {r['run']}: " + "; ".join(r["provider_failures"]) for r in repeated] or ["None."]
     return "\n".join(lines) + "\n", problems
 
 

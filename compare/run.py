@@ -16,6 +16,8 @@ from app import tools as T
 from app.config import DATA, ROOT, load_settings
 from app.harness import Harness
 from app.llm import LLMError, make_model
+from scenarios.run import PROVIDER_FAILURES, REPEAT_PAUSE_S, provider_failure
+from scenarios.run import PROVIDER_REPEATS as REPEATS
 
 LABELLED = DATA / "appeals" / "labelled.jsonl"
 RESULTS = ROOT / "reports" / "compare-results.jsonl"
@@ -24,7 +26,6 @@ SAMPLE = ROOT / "compare" / "manual_sample.csv"
 RUN_DIR = ROOT / "var" / "compare"
 TODAY = date(2026, 12, 20)
 WORKERS = 4
-REPEATS = 2  # an appeal whose run ends with a provider failure runs again, at most this many times
 SAMPLE_SIZE = 30
 
 CHAT_PROMPT = """Ты помощник оператора отдела по работе с обращениями граждан в налоговой службе (ФНС России).
@@ -181,26 +182,30 @@ def run_agent(appeal: dict, settings) -> dict:
         "cost_usd": state["cost_usd"], "tokens": state["tokens_in"] + state["tokens_out"],
         "seconds": round(result["usage"]["duration_ms"] / 1000, 2), "session_id": session_id,
         "trace": f"DB_PATH={Path(db).relative_to(ROOT)} uv run python -m app.cli trace {session_id}",
+        "lost": provider_failure(db, session_id, result, harness.settings.model_timeout_s),
     }
 
 
 def attempt(mode: str, appeal: dict, model, settings) -> dict:
     try:
-        return run_chat(appeal, model) if mode == "chat" else run_agent(appeal, settings)
+        return {"lost": "", **(run_chat(appeal, model) if mode == "chat" else run_agent(appeal, settings))}
     except Exception as e:  # one failed appeal must not stop the others
-        kind = "provider" if isinstance(e, LLMError) else type(e).__name__
+        lost = str(e) if isinstance(e, LLMError) and any(m in str(e) for m in PROVIDER_FAILURES) else ""
         return {"category": None, "priority": None, "needs_human": True, "draft": "", "sources": [],
-                "error": f"{kind}: {e}", "cost_usd": 0.0, "tokens": 0, "seconds": 0.0}
+                "error": f"{'provider' if lost else type(e).__name__}: {e}", "lost": lost,
+                "cost_usd": 0.0, "tokens": 0, "seconds": 0.0}
 
 
 def provider_failed(out: dict) -> bool:
-    """The model provider gave no answer. Such a run says nothing about the mode."""
-    return out["error"] == "model_unavailable" or out["error"].startswith("provider:")
+    """The model provider gave no answer (the rule of scenarios/run.py). Such a run says nothing about the mode."""
+    return bool(out.get("lost"))
 
 
 def attempt_again_on_failure(mode: str, appeal: dict, model, settings) -> dict:
     lost = 0.0
     for repeat in range(REPEATS + 1):
+        if repeat:
+            time.sleep(REPEAT_PAUSE_S)
         out = attempt(mode, appeal, model, settings)
         if not provider_failed(out) or repeat == REPEATS:
             return {**out, "repeats": repeat, "repeat_cost_usd": round(lost, 6)}

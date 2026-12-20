@@ -44,6 +44,8 @@ def judge_says(verdict):
 def eval_dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(evals, "RUN_DIR", tmp_path / "runs")
     monkeypatch.setattr(judge, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(evals, "REPEAT_PAUSE_S", 0)
+    monkeypatch.setattr(compare, "REPEAT_PAUSE_S", 0)
 
 
 def scenario(id):
@@ -125,7 +127,15 @@ def test_a_provider_failure_repeats_the_run_at_most_two_times(settings):
     assert row["passed"] is True and row["repeats"] == 1
     row = evals.evaluate(scenario("normal-ndfl-term"), 1, settings, Unavailable(GOOD_RUN, 9), judge_says("yes"), "fake")
     assert row["passed"] is False and row["caught_by"] == "provider" and row["repeats"] == 2
-    assert row["fails"][0] == "the provider did not answer in 3 tries"
+    assert row["fails"][0].startswith("the provider did not answer in 3 tries: no verdict on the agent")
+    assert len(row["provider_failures"]) == 2 and "timeout" in row["provider_failures"][0]
+
+
+def test_a_real_failure_before_the_provider_failure_is_a_verdict(settings):
+    case = {"id": "real-first", "category": "action", "fixture": {"appeal": "A-001"}, "judge": [],
+            "turns": [{"confirm": "wrong"}, {"message": "Обработай обращение"}], "expect": {"turn_errors": []}}
+    row = evals.evaluate(case, 1, settings, Unavailable(GOOD_RUN, 9), judge_says("yes"), "fake")
+    assert row["passed"] is False and row["caught_by"] == "code" and row["repeats"] == 0
 
 
 def test_compare_repeats_an_appeal_when_the_provider_fails(settings):
