@@ -48,10 +48,8 @@ def is_error(result, kind: str | None = None) -> bool:
     return found and (kind is None or result["error"].get("type") == kind)
 
 
-# Arguments. One class gives the schema for the model and the validation for the code.
-
 class Why(BaseModel):
-    """Each tool takes the reason for the call as its first argument. The tools do not use it: the trace shows it."""
+    # The tools do not use "why": the trace shows it as the reason for the call.
     model_config = ConfigDict(extra="forbid")
     why: str = Field(
         min_length=3, max_length=300,
@@ -111,8 +109,6 @@ class EscalateArgs(Why):
     )
 
 
-# Rules that the code decides, not the model.
-
 def due_date(received: str, category: str | None) -> date:
     days = FORWARD_DAYS if category == "outside_fns" else REPLY_DAYS
     return date.fromisoformat(received) + timedelta(days=days)
@@ -148,7 +144,6 @@ def refresh_needs_human(state: dict, appeal: dict) -> None:
 
 
 def earlier_reply(db: str, state: dict) -> dict | None:
-    """A reply to this appeal from another action or session, if there is one."""
     action_id = (state["pending"] or {}).get("action_id")
     for row in store.get_outbox(db, state["appeal_id"]):
         if (row["session_id"], row["action_id"]) != (state["session_id"], action_id):
@@ -157,7 +152,6 @@ def earlier_reply(db: str, state: dict) -> dict | None:
 
 
 def send_guard(state: dict, db: str) -> dict | None:
-    """Return a business_rule error if the reply cannot go out now."""
     card = state["card"]
     if state["status"] == "done" or earlier_reply(db, state):
         return error("business_rule", "Ответ по этому обращению уже отправлен.", "Повторная отправка запрещена.")
@@ -171,8 +165,6 @@ def send_guard(state: dict, db: str) -> dict | None:
         return error("business_rule", "Нет сохранённого черновика.", "Сначала вызовите appeal_save_draft.")
     return None
 
-
-# Tool functions. Each one gets validated arguments and the session context.
 
 def appeal_read(args: Why, ctx: Ctx) -> dict:
     state = ctx.state
@@ -294,7 +286,7 @@ def appeal_save_draft(args: DraftArgs, ctx: Ctx) -> dict:
 
 
 def appeal_send_reply(args: Why, ctx: Ctx) -> dict:
-    """Send the reply. The harness calls this function only after the operator confirms."""
+    # The harness calls this function only after the operator confirms.
     state = ctx.state
     guard = send_guard(state, ctx.db)
     if guard:
@@ -396,7 +388,6 @@ TOOLS = {t.name: t for t in [
 
 
 def schemas(tools: dict) -> list[dict]:
-    """Tool list in the format of the chat completions API."""
     result = []
     for tool in tools.values():
         parameters = tool.args.model_json_schema()
@@ -453,7 +444,6 @@ def _run_once(tool: Tool, args: BaseModel, ctx: Ctx) -> dict:
 
 
 def parse_args(tools: dict, name: str, raw_args: str) -> tuple[BaseModel | None, dict | None]:
-    """Return the valid arguments, or an error as data when the tool or the arguments are wrong."""
     tool = tools.get(name)
     if not tool:
         return None, error("invalid_arguments", f"Инструмента {name} нет.",
@@ -465,7 +455,6 @@ def parse_args(tools: dict, name: str, raw_args: str) -> tuple[BaseModel | None,
 
 
 def call_tool(tools: dict, name: str, raw_args: str, ctx: Ctx, on_retry: Callable | None = None) -> dict:
-    """Validate the arguments, run the tool with a timeout and return the result or an error as data."""
     args, invalid = parse_args(tools, name, raw_args)
     if invalid:
         return invalid
@@ -483,7 +472,6 @@ def call_tool(tools: dict, name: str, raw_args: str, ctx: Ctx, on_retry: Callabl
 
 
 def with_fault(tools: dict, name: str, fault: str, times: int = 1) -> dict:
-    """Return a copy of the tools where `name` fails `times` times. Faults: timeout, empty, garbage."""
     tool = tools[name]
     left = [times]
 

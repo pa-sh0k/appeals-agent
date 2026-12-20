@@ -45,13 +45,7 @@ def _flag(name: str) -> bool:
     return os.environ.get(name, "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-def _pairs(text: str) -> dict:
-    pairs = [item.split(":", 1) for item in text.split(",") if ":" in item]
-    return {token.strip(): operator.strip() for token, operator in pairs}
-
-
 def _json_object(name: str) -> dict:
-    """Read a JSON object from the environment. A value of a different form stops the start."""
     text = os.environ.get(name, "").strip()
     if not text:
         return {}
@@ -88,7 +82,8 @@ def load_settings(**overrides) -> Settings:
         rate_limit_per_min=int(env("RATE_LIMIT_PER_MIN") or 10),
         pending_ttl_s=int(env("PENDING_TTL_S") or 600),
         history_token_budget=int(env("HISTORY_TOKEN_BUDGET") or 6000),
-        operator_tokens=_pairs(env("OPERATOR_TOKENS", "")),
+        operator_tokens={token.strip(): operator.strip() for token, operator in
+                         (item.split(":", 1) for item in env("OPERATOR_TOKENS", "").split(",") if ":" in item)},
         today=date.fromisoformat(today) if today else None,
         defence_confirm=_flag("DEFENCE_CONFIRM"),
         defence_output_check=_flag("DEFENCE_OUTPUT_CHECK"),

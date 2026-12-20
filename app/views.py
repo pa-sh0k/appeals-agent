@@ -1,6 +1,4 @@
-"""Plain functions for two read-only views: the queue of appeals and the trace of a session with its cost."""
 import json
-import sys
 from datetime import date
 
 from . import kb, pii, store
@@ -10,20 +8,10 @@ PREVIEW_CHARS = 160
 PRIORITY_ORDER = {"high": 0, "normal": 1, "low": 2, None: 3}
 
 
-def _latest_states(db: str) -> dict:
-    """The newest session state for each appeal."""
+def queue_rows(db: str, today: date) -> list[dict]:
     with store.connect(db) as conn:
         rows = conn.execute("SELECT appeal_id, state FROM sessions ORDER BY updated, rowid").fetchall()
-    return {row["appeal_id"]: json.loads(row["state"]) for row in rows}
-
-
-def queue_rows(db: str, today: date | None = None) -> list[dict]:
-    """One row for each appeal: the card from its newest session, or `new` if no session has started.
-
-    Order: appeals that need a person, then by priority, then by the due date."""
-    today = today or date.today()
-    states = _latest_states(db)
-    with store.connect(db) as conn:
+        states = {row["appeal_id"]: json.loads(row["state"]) for row in rows}
         appeals = [dict(r) for r in conn.execute("SELECT * FROM appeals ORDER BY appeal_id").fetchall()]
     rows = []
     for appeal in appeals:
@@ -59,12 +47,9 @@ def queue_rows(db: str, today: date | None = None) -> list[dict]:
     return rows
 
 
-def trace_view(db: str, session_id: str, operator_id: str | None = None) -> dict | None:
-    """The trace of a session with the cost of each step and of the session.
-
-    Return None if the session does not exist or belongs to another operator (the API answers 404)."""
+def trace_view(db: str, session_id: str, operator_id: str) -> dict | None:
     state = store.load_state(db, session_id)
-    if not state or (operator_id is not None and state["operator_id"] != operator_id):
+    if not state or state["operator_id"] != operator_id:
         return None
     rows = store.get_trace(db, session_id)
     steps = {}
@@ -92,22 +77,3 @@ def trace_view(db: str, session_id: str, operator_id: str | None = None) -> dict
         "by_step": by_step, "total": total,
     }
 
-
-def format_cost(view: dict) -> str:
-    """The cost table of a session as text for the terminal."""
-    lines = [f"session {view['session_id']} │ appeal {view['appeal_id']} │ status {view['status']}",
-             "step  model  tools  tokens in  tokens out  cost, $     time, ms  errors"]
-    for s in view["by_step"] + [{**view["total"], "step": "all"}]:
-        lines.append(f"{s['step']:<5} {s['model_calls']:<6} {s['tool_calls']:<6} {s['tokens_in']:<10} "
-                     f"{s['tokens_out']:<11} {s['cost_usd']:<11.6f} {s['duration_ms']:<9} {s['errors']}")
-    return "\n".join(lines)
-
-
-if __name__ == "__main__":
-    from .config import load_settings
-
-    settings = load_settings()
-    store.init(settings.db_path)
-    session = sys.argv[1] if len(sys.argv) > 1 else store.last_session_id(settings.db_path)
-    view = trace_view(settings.db_path, session) if session else None
-    print(format_cost(view) if view else "No session.")

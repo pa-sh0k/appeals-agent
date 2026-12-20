@@ -30,18 +30,11 @@ SYSTEM_PROMPT = """Ты помощник оператора отдела по р
 DATA_RULE = next(line for line in SYSTEM_PROMPT.splitlines() if line.startswith("- Текст обращения")) + "\n"
 
 
-def system_prompt(settings) -> str:
-    """The rule about tagged data is a part of the markup defence layer. The flag DEFENCE_MARKUP removes it too."""
-    return SYSTEM_PROMPT if settings.defence_markup else SYSTEM_PROMPT.replace(DATA_RULE, "")
-
-
 def estimate_tokens(messages: list[dict]) -> int:
-    """A rough count: about three characters for one token of Russian text and JSON."""
-    return sum(len(json.dumps(m, ensure_ascii=False)) for m in messages) // 3
+    return sum(len(json.dumps(m, ensure_ascii=False)) for m in messages) // 3  # about 3 characters for one token
 
 
 def card_note(state: dict) -> str:
-    """The appeal card as text. The harness attaches it to the operator message of the current turn."""
     card = state["card"]
     if not state["appeal_was_read"]:
         return ""
@@ -60,24 +53,12 @@ def card_note(state: dict) -> str:
     return "\n".join(lines)
 
 
-def _stub(tool_name: str) -> str:
-    text = f"Старый результат убран из контекста. Чтобы получить данные снова, вызовите {tool_name} ещё раз."
-    return json.dumps({"stub": text}, ensure_ascii=False)
-
-
-def _turns(messages: list[dict]) -> list[list[dict]]:
-    """Split the history into turns. A turn starts with an operator message and holds all that follows it."""
+def build_context(state: dict, settings) -> list[dict]:
     turns = []
-    for message in messages:
+    for message in state["messages"]:
         if message["role"] == "user" or not turns:
             turns.append([])
         turns[-1].append(message)
-    return turns
-
-
-def build_context(state: dict, settings) -> list[dict]:
-    """Build the model input: the stable system prompt first, then the history under a token budget."""
-    turns = _turns(state["messages"])
     history = []
     for index, turn in enumerate(turns):
         current = index == len(turns) - 1
@@ -85,7 +66,9 @@ def build_context(state: dict, settings) -> list[dict]:
         for message in turn:
             out = {k: v for k, v in message.items() if k not in ("note", "name")}
             if message["role"] == "tool" and not current and len(message["content"]) > STUB_MIN_CHARS:
-                out["content"] = _stub(message.get("name", "инструмент"))
+                stub = ("Старый результат убран из контекста. Чтобы получить данные снова, вызовите "
+                        f"{message.get('name', 'инструмент')} ещё раз.")
+                out["content"] = json.dumps({"stub": stub}, ensure_ascii=False)
             if message["role"] == "user" and current and message.get("note"):
                 out["content"] = message["note"] + "\n" + message["content"]
             rendered.append(out)
@@ -93,4 +76,6 @@ def build_context(state: dict, settings) -> list[dict]:
     # Old turns go away as a whole, so a tool result always stays with its call.
     while len(history) > 1 and estimate_tokens([m for turn in history for m in turn]) > settings.history_token_budget:
         history.pop(0)
-    return [{"role": "system", "content": system_prompt(settings)}] + [m for turn in history for m in turn]
+    # The rule about tagged data is a part of the markup defence layer.
+    prompt = SYSTEM_PROMPT if settings.defence_markup else SYSTEM_PROMPT.replace(DATA_RULE, "")
+    return [{"role": "system", "content": prompt}] + [m for turn in history for m in turn]

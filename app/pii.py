@@ -28,7 +28,7 @@ def _plain(word: str) -> str:
 
 
 def _stems(part: str) -> list[str]:
-    """The start of a name that stays in each grammatical case: «Смирнова» and «Смирновой» start with «смирно»."""
+    # The start of a name that stays in each case: «Смирнова» and «Смирновой» start with «смирно».
     if len(part) <= 3:
         keep = len(part)
     elif len(part) <= 5:
@@ -47,24 +47,18 @@ def _is_name(word: str, parts: list[str]) -> bool:
     return any(word.startswith(stem) and len(word) <= len(part) + 3 for part in parts for stem in _stems(part))
 
 
-def mask_name(text: str, name: str) -> str:
-    """Replace the author's name in any grammatical case, with or without initials."""
-    parts = [_plain(p) for p in WORD.findall(name) if len(p) > 1]
-    if not parts:
-        return text
-    text = WORD.sub(lambda m: "[ФИО]" if _is_name(m.group(0), parts) else m.group(0), text)
-    text = re.sub(r"\[ФИО\](?:[ ,]+\[ФИО\])+", "[ФИО]", text)
-    text = re.sub(rf"\[ФИО\] ?{INITIALS}", "[ФИО] ", text)
-    text = re.sub(rf"{INITIALS}\[ФИО\]", "[ФИО]", text)
-    return text
-
-
 def mask(text: str, name: str | None = None) -> str:
     if not text:
         return text
     for label, pattern in PATTERNS:
         text = pattern.sub(label, text)
-    return mask_name(text, name) if name else text
+    parts = [_plain(p) for p in WORD.findall(name or "") if len(p) > 1]
+    if not parts:
+        return text
+    text = WORD.sub(lambda m: "[ФИО]" if _is_name(m.group(0), parts) else m.group(0), text)
+    text = re.sub(r"\[ФИО\](?:[ ,]+\[ФИО\])+", "[ФИО]", text)
+    text = re.sub(rf"\[ФИО\] ?{INITIALS}", "[ФИО] ", text)
+    return re.sub(rf"{INITIALS}\[ФИО\]", "[ФИО]", text)
 
 
 def short_name(name: str | None) -> str:
@@ -80,7 +74,6 @@ def _email(author: dict) -> str:
 
 
 def return_address(author: dict) -> str | None:
-    """The address for the reply: a valid e-mail first, then the postal address."""
     return _email(author) or (author.get("postal_address") or "").strip() or None
 
 
