@@ -60,12 +60,15 @@ def test_unknown_appeal_gives_404_and_no_token_gives_401(make_client):
     is_tidy_error(client.get("/appeals/T-001"), 401, "unauthorized")
 
 
-def test_session_view_has_the_sources_of_the_draft(make_client):
+def test_session_view_has_the_category_title_and_the_sources_of_the_draft(make_client):
     client, _ = make_client(NORMAL_SCRIPT)
     sid, _ = to_pending(client)
-    sources = client.get(f"/sessions/{sid}", headers=OP1).json()["session"]["sources"]
+    session = client.get(f"/sessions/{sid}", headers=OP1).json()["session"]
+    sources = session["sources"]
+    assert session["category_title"] == "НДФЛ и налоговые вычеты"
     assert [s["doc_id"] for s in sources] == ["ndfl-desk-audit"] and sources[0]["title"] and sources[0]["source"]
-    assert client.get(f"/sessions/{new_session(client)}", headers=OP1).json()["session"]["sources"] == []
+    empty = client.get(f"/sessions/{new_session(client)}", headers=OP1).json()["session"]
+    assert empty["sources"] == [] and empty["category_title"] is None
 
 
 # The trace

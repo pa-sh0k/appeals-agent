@@ -213,10 +213,12 @@ def create_app(harness: Harness | None = None, ui_dir: Path = UI_DIR) -> FastAPI
         if state.get("status") == "error":
             return respond(*fail(rid, "not_found", "Сессия не найдена."))
         status = "needs_confirmation" if state["pending"] else "answer"
-        sources = [{"doc_id": c["doc_id"], "title": c["title"], "source": c["source"]}
-                   for c in kb.get_chunks(harness.db, state["card"]["source_ids"])]
-        return respond(200, {"status": status, "session": {**public_state(state), "sources": sources},
-                             "request_id": rid})
+        # The display forms of two card fields: the title of the category and the sources of the draft.
+        card = state["card"]
+        shown = {"category_title": T.CATEGORIES[card["category"]]["title"] if card["category"] else None,
+                 "sources": [{"doc_id": c["doc_id"], "title": c["title"], "source": c["source"]}
+                             for c in kb.get_chunks(harness.db, card["source_ids"])]}
+        return respond(200, {"status": status, "session": {**public_state(state), **shown}, "request_id": rid})
 
     # Read-only routes for the operator interface
 
