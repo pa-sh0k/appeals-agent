@@ -199,8 +199,11 @@ def attempt(mode: str, appeal: dict, model, settings) -> dict:
 
 
 def provider_failed(out: dict) -> bool:
-    """The model provider gave no answer (the rule of scenarios/run.py). Such a run says nothing about the mode."""
-    return bool(out.get("lost"))
+    """The model provider gave no answer (the rule of scenarios/run.py). Such a run says nothing about the mode.
+    A row of a run before this rule has no field `lost`: then its error text decides."""
+    if "lost" in out:
+        return bool(out["lost"])
+    return out["error"] == "model_unavailable" or any(m in out["error"] for m in PROVIDER_FAILURES)
 
 
 def attempt_again_on_failure(mode: str, appeal: dict, model, settings) -> dict:
@@ -262,7 +265,7 @@ def render(results: dict, kb_pairs: set, kb_ids: set, meta: dict) -> str:
         f"Reasoning setting of both modes: `LLM_EXTRA_BODY={meta['extra_body']}`." if meta.get("extra_body")
         else "Reasoning setting of both modes: `LLM_EXTRA_BODY` empty (the default reasoning of the model).",
         *([f"This run did {meta['ran']} appeal runs again. The other {meta['kept']} rows come from the run of "
-           f"{meta['kept_from']}."] if meta.get("kept") else []),
+           f"{meta['kept_from']}."] if meta.get("kept") and meta.get("ran") else []),
         "",
         "- Chat mode: one model call with no tools. The prompt has the categories, the priority rules and the rules "
         "for «a person is needed». The input has the same facts that `appeal_read` gives to the agent.",
@@ -303,8 +306,8 @@ def render(results: dict, kb_pairs: set, kb_ids: set, meta: dict) -> str:
         lines.append(f"{titles[mode]}: total cost ${s['cost_total']:.4f}, median time {s['seconds_median']:.1f} s, "
                      f"runs with an error {s['errors']}, appeals sent to a person by mistake in the share with no person: "
                      f"{s['auto_missed_human']}. Provider failures: {s['repeated']} appeals repeated "
-                     f"({s['repeats']} repeats, ${s['repeat_cost']:.4f} thrown away), {s['provider_failed']} still "
-                     "failed after 2 repeats and count as errors."
+                     f"({s['repeats']} repeats, ${s['repeat_cost']:.4f} thrown away), {s['provider_failed']} had no "
+                     "answer from the provider at the end and count as errors."
                      + (f" Reasoning in the trace: {s['call_steps_reasoning']} of {s['call_steps']} model steps with "
                         "tool calls have a non-empty `reasoning`." if s["call_steps"] else ""))
     lines += ["", "## Hard cases", "", "| Hard case | Appeals | Chat: category | Agent: category | "
@@ -368,6 +371,7 @@ def main() -> None:
                         help="keep the rows of the last results file that this run does not do again")
     parser.add_argument("--out", default=str(RESULTS), help="results file")
     parser.add_argument("--report", default=str(REPORT), help="report file")
+    parser.add_argument("--report-only", action="store_true", help="run nothing, write the report from the results")
     args = parser.parse_args()
     results_path, report_path = Path(args.out), Path(args.report)
 
@@ -385,6 +389,13 @@ def main() -> None:
     kb_db = str(RUN_DIR / "kb.db")
     kb.ensure_index(kb_db, DATA / "kb")
     kb_pairs, kb_ids = kb_citations(kb_db)
+    if args.report_only:
+        lines = results_path.read_text(encoding="utf-8").splitlines()
+        rows = [json.loads(line) for line in lines[1:]]
+        results = {m: [r for r in rows if r["mode"] == m] for m in ("chat", "agent") if any(r["mode"] == m for r in rows)}
+        report_path.write_text(render(results, kb_pairs, kb_ids, json.loads(lines[0])["meta"]), encoding="utf-8")
+        print(f"report: {report_path}")
+        return
 
     def job(item):
         mode, appeal = item
