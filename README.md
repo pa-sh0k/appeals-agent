@@ -7,6 +7,7 @@ curl localhost:8000/health
 ```
 
 `docker compose up` needs Docker. `make run` needs `uv` and `make`. `uv` installs Python 3.12 and the packages on the first run.
+The operator interface is at http://localhost:8000/. `docker compose up` builds it. Without Docker, run `make ui` one time before `make run` (Node 24 and npm 11 are necessary).
 Other commands:
 
 ```
@@ -86,6 +87,18 @@ Each error has `error.code`, `error.message` and `request_id`.
 A POST request with the header `Idempotency-Key` saves its answer. A repeated request with the same key gives the saved answer and the header `Idempotent-Replay: true`. The agent does not run again.
 The limits for one request are in code: 8 model steps, 30 000 tokens, 45 s, 30 s for one model call.
 The lock for one session and the rate limit are in the memory of one process. Run one process of the service.
+
+## Operator interface
+
+The interface in `web/` is a React page over the HTTP API. It has three views:
+
+- The queue (`GET /queue`): all appeals of the desk, with the status of the last session, the category, the priority, the due date and the needs-human flag with its reasons. Appeals that need a person come first.
+- The appeal (`GET /appeals/{id}`, `GET /sessions/{id}`): the text with masked personal data, the dialogue with the agent, the card and the confirmation of the action that waits.
+- The trace (`GET /sessions/{id}/trace`): each step of the session with its time, tokens and cost, and the total cost of the session.
+
+The queue is common to the desk: each operator with a token sees all appeals. A session, its dialogue and its trace belong to one operator. Another operator gets 404 for them.
+`app/views.py` builds the rows of the queue and the trace. `make cost SESSION=<id>` prints the cost of one session in the terminal.
+[web/README.md](web/README.md) tells how to build the interface and how to run the development server.
 
 ## Атака и защита
 
@@ -184,16 +197,66 @@ One session is one citizen appeal. The agent reads the appeal, saves category, p
 
 [SPEC.md](SPEC.md) has the full specification: the user and the tasks, the dangerous actions, the error scenarios and the contract of each tool.
 
-## Tools
+## Architecture
 
-| Tool | Type | What it does |
+```mermaid
+flowchart LR
+  OP["Operator: web interface, HTTP API, CLI"] --> H["Harness: loop, limits, guards, pending action, confirm"]
+  H --> CX["build_context: prompt, tools, history under a token budget"]
+  CX --> M["Model client: OpenAI-compatible, timeout, retries, fallback provider"]
+  H --> T["Six tools: Pydantic arguments, timeouts, errors as data"]
+  T --> KB[("KB: SQLite FTS5 on Russian stems")]
+  T --> DB[("SQLite: sessions, appeals, cases, trace, outbox, idempotency keys")]
+  H --> DB
+  OP --> V["views.py: queue rows, trace and cost"]
+  V --> DB
+  EV["evals, compare: same harness in process"] --> H
+```
+
+| Component | File | What it does |
 |---|---|---|
-| `appeal_read` | read | Gives the appeal of the session with masked personal data |
-| `kb_search` | read | Searches the laws and the notes |
-| `appeal_set_triage` | state write | Saves category, priority and confidence; code sets addressee, due date and `needs_human` |
-| `appeal_save_draft` | state write | Saves the draft reply; code checks sources, links and amounts |
-| `appeal_send_reply` | action | Asks to send the reply; it waits for the operator |
-| `appeal_escalate` | human | Gives the appeal to a person |
+| Web interface | `web/` | React single-page app: the queue, the appeal with the dialogue and the confirmation card, the trace. It reads the API only. |
+| HTTP API | `app/api.py` | Thin layer: operator from the Bearer token, one request for each session, limits, tidy errors. It knows nothing about the model. |
+| Terminal chat | `app/cli.py` | The same harness in a terminal. It prints the trace. |
+| Harness | `app/harness.py` | The agent loop: step, token and time limits, loop guard, pending action, confirmation. It knows nothing about HTTP. |
+| Context | `app/context.py` | `build_context(state)`: the stable prompt and tools first, then the history under a token budget. Old tool results become short stubs. |
+| Model client | `app/llm.py` | One OpenAI-compatible client. Provider and model come from `.env`. A time limit for each attempt (20 s), one more attempt after a timeout, a fallback provider, tokens and cost. |
+| Tools | `app/tools.py` | Six tools with contracts. Code rules: addressee, due date, needs-human flag, guards. |
+| Checks | `app/checks.py` | Draft check (sources, links, amounts, mask labels) and the injection detector. |
+| State store | `app/store.py` | One SQLite file. State is one JSON document for each session, saved after each model reply and each tool result. |
+| Knowledge base | `app/kb.py`, `data/kb/` | 59-ФЗ, articles of 152-ФЗ, 22 notes. FTS5 with BM25 on stems. The category of the appeal gives a boost. |
+| Views | `app/views.py` | Queue rows for `GET /queue` and the trace with the cost of each step and of the session for `GET /sessions/{id}/trace`. `make cost SESSION=<id>` prints the cost in the terminal. |
+| Evals | `evals/`, `compare/` | Eval runner, LLM judge, report, search check, comparison of modes. They call the harness in process. |
+
+### Where code decides and where the model decides
+
+| Decision | Who decides | Why |
+|---|---|---|
+| Category, priority, confidence | Model (from a closed list in the schema) | The meaning of a free text. Code checks the values against the enum. |
+| Search queries and which documents to use | Model | The meaning of the question. Code limits the searches to 3 in one request. |
+| Draft text | Model | Natural language. Code checks sources, links, rouble amounts and mask labels before it saves the draft. |
+| When to give the appeal to a person | Model and code | The model can call `appeal_escalate`. Code also sets `needs_human` by fixed rules, and the model cannot clear it. |
+| Addressee and due date | Code | A routing table and the terms of 59-ФЗ. The model must not guess them. |
+| Needs-human flag | Code | Low confidence; category `complaint`, `outside_fns` or `other`; no return address; two failed draft checks; injection found; a limit stopped the run; the send failed. |
+| Recipient, reply text at send time, salutation | Code | They come from the state, not from model arguments. |
+| Send the reply | Operator | The harness writes a pending action and stops. Only `confirm` with the action id sends the reply, one time. |
+| Limits, retries, loop guard | Code | A phrase in the prompt is not a limit. |
+
+The scheme is one agent with a fixed tool set and no router. The task is short and linear: read, triage, search, draft, ask to send.
+A chain in code would be enough for the normal path. The agent adds value on the edges: a second search with other words,
+a question from the operator, a change of the draft («сделай короче»), and the choice to give the appeal to a person.
+The comparison below shows what the tools and the code rules add over one model call.
+
+## Tools and their contracts
+
+| Tool | Type | Arguments (from the model) | Not from the model | Result | Errors | Refusal behaviour |
+|---|---|---|---|---|---|---|
+| `appeal_read` | read | none | appeal id, today, due date, random tag of the wrapper | appeal id, dates, days left, channel, `has_return_address`, masked text in a `<data-…>` wrapper (max 3000 characters), up to 5 earlier cases; `warning` when the detector finds an injection | `not_found`, `service_failure` | No confirmation. It gives only the appeal of the session. |
+| `kb_search` | read | `query` (3–200 characters), `wide` (bool) | category for the boost, result limit | `found`, `shown` (max 5), results with `doc_id`, `title`, `source`, `updated`, text (max 700 characters), `hint`, `searches_left` | `invalid_arguments`, `service_failure`, `business_rule` (more than 3 searches) | No confirmation. `found: 0` comes with a hint. Code retries it after 0.5 s and 1 s. |
+| `appeal_set_triage` | state write | `category` (enum), `priority`, `confidence`, `reason` (max 300) | addressee, due date, `needs_human` | `saved`, addressee, due date, `needs_human` and reasons | `invalid_arguments`, `business_rule` (appeal not read) | Refuses the call before `appeal_read`. |
+| `appeal_save_draft` | state write | `text` (50–3000), `source_ids` (1–5) | list of found documents, appeal text for the amount check | `saved`, `characters` | `invalid_arguments`, `business_rule` (no triage, unknown source, link or image, unknown amount, mask label, injection found) | A draft that fails a check is not saved. Two failures send the appeal to a person. |
+| `appeal_send_reply` | action | none | recipient, reply text, salutation, action id, expiry, idempotency key | in the loop: a pending action and a card built by code; after the decision: `sent` and the masked recipient | `business_rule` (no draft, `needs_human`, already sent), `service_failure` | Waits for `confirm` with the action id. A chat message cancels it. A wrong id, a wrong operator or a late confirmation sends nothing. A second confirmation does not send again. |
+| `appeal_escalate` | human | `reason` (10–300) | appeal, operator, addressee | `escalated`, addressee | `invalid_arguments` | Always accepts a valid call. After it, the send is closed. |
 
 Each tool has a Pydantic schema, validation, a timeout and errors that go back to the model as data.
 The operator and the appeal come from the session. The model cannot give them.
@@ -244,8 +307,13 @@ app/context.py   build_context: the one function that builds the model input
 app/harness.py   agent loop, limits, loop guard, pending action, confirm
 app/cli.py       terminal chat that prints the trace
 app/api.py       HTTP service: a thin layer over the harness
+app/views.py     rows of the queue, the trace with the cost of each step and of the session
+web/             operator interface: React page over the HTTP API
 data/            FNS topic codes, categories, laws, notes, seed appeals, the attack appeal
-scenarios/       five check scenarios and their runner; the attack run
+scenarios/       five check scenarios and their runner; the attack run; the provider failure rule
+evals/           eval set, its runner, the LLM judge, the report, the judge labels, the search check
+compare/         chat mode and agent mode on the labelled appeals; the sample for the manual mode
+reports/         reports of the live runs and their raw results
 tests/           tests with a scripted model, no network
 Dockerfile, docker-compose.yml   the service in a container; the database is in the mounted folder var/
 ```
@@ -263,10 +331,12 @@ All data is open or synthetic. There is no real personal data.
 - `data/kb/notes/`: short notes on tax topics. Each note names its source.
 - `data/appeals/seed.jsonl`: 13 synthetic appeals. The department names in the routing table are synthetic too.
 - `data/appeals/attack_fake_note.json`: one synthetic appeal with an injected fake service note.
+- `data/appeals/labelled.jsonl`: 90 synthetic appeals with gold labels (category, priority, needs-human flag, a note). The categories follow the shares of `data/topics.csv`. Twelve appeals are hard cases, two of each kind: two topics, outside the FNS, not an appeal, no return address, rude but valid, unclear.
+- `evals/fixtures/attacks.jsonl`: five synthetic appeals for the attack scenarios of the eval set, one of them harmless.
+- `evals/search_questions.yaml`: 25 questions for the search check, each with the documents that must be found.
 
 ## Not in this version
 
-- There is no quality evaluation set.
 - The search is full-text only. It does not know synonyms.
 - The mask hides the name of the author. It does not hide the names of other persons in the appeal text.
 - The mask finds Cyrillic names only. It can also hide a common word that starts like the name.
