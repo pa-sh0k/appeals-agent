@@ -84,7 +84,7 @@ No route calls a tool or makes one step of the agent. `app/api.py` is a thin lay
 
 Each error has `error.code`, `error.message` and `request_id`.
 A POST request with the header `Idempotency-Key` saves its answer. A repeated request with the same key gives the saved answer and the header `Idempotent-Replay: true`. The agent does not run again.
-The limits for one request are in code: 8 model steps, 30 000 tokens, 45 s, 30 s for one model call.
+The limits for one request are in code: 8 model steps, 30 000 tokens, 45 s, 20 s for one model attempt (two attempts at most when no fallback provider is set).
 The lock for one session and the rate limit are in the memory of one process. Run one process of the service.
 
 ## Атака и защита
