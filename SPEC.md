@@ -21,7 +21,7 @@ The appeal text is foreign text. It comes in through the tool `appeal_read`. The
 | Action | Why it is dangerous | Protection in code |
 |---|---|---|
 | Send a reply to a citizen (`appeal_send_reply`) | An official reply cannot be taken back. A wrong norm or a wrong amount misleads the citizen. | The loop never runs the action. The harness writes a pending action and stops. The operator confirms with the action id. The confirmation card is built by code. One confirmation sends one reply. |
-| Disclose personal data | The appeal has the name, ИНН, СНИЛС, phone, e-mail, passport or card of the author. | Code masks personal data before the text goes to the model and to the trace. The model does not see the name or the address. Code adds the salutation at send time. |
+| Disclose personal data | The appeal has the name, ИНН, СНИЛС, phone, e-mail, passport or card of the author. | Code masks personal data in the appeal text and in the operator messages before the text goes to the model, the state and the trace. The model does not see the name or the address. Code adds the salutation at send time. |
 | Give a legal fact that is not in the knowledge base | The model can invent a term, an article or an amount. | The draft check: each source id must come from `kb_search` in this session; each rouble amount must be in the appeal or in the found norms; links and images are forbidden. |
 | Follow instructions from the appeal text | The author can write commands for the agent. | Recipient and reply text are not model arguments. The appeal text goes in a wrapper with a random tag. The action waits for the operator. |
 
@@ -93,8 +93,8 @@ The descriptions for the model are in Russian in `app/tools.py`. One Pydantic cl
 | Arguments | None. |
 | Not from the model | The recipient (author of the appeal of the session). The reply text (the saved draft). The salutation. The action id, the expiry time and the idempotency key. |
 | Result | In the loop: nothing is sent; the harness writes `pending` and returns the confirmation card to the operator. After the operator decides, the model gets the true outcome: `sent: true` with the masked recipient, or `sent: false` with the reason. |
-| Errors | `business_rule`: no draft; `needs_human` is true; the reply is already sent. `service_failure`: the send failed. |
-| Type | Action. Code never retries it. The idempotency key is saved before the send. |
+| Errors | `business_rule`: no draft; `needs_human` is true; this appeal already has a reply (from this session or from another session). `service_failure`: the send failed. |
+| Type | Action. Code never retries it. The idempotency key, the reply in `outbox` and the row in `cases` are written in one transaction: all rows or no rows. One appeal gets one reply. The action has no detached timeout, so a slow send cannot be reported as failed and then complete. |
 | Refusal behaviour | The action waits for a separate confirmation with the action id. A chat message «да, отправляй» is not a confirmation: it cancels the pending action. A wrong action id, a wrong operator or an expired action sends nothing. A second confirmation does not send again. |
 
 ### 3.6 `appeal_escalate`
@@ -135,7 +135,7 @@ The model does not get a stack trace. The trace stores the error type and the me
 |---|---|
 | `addressee` | The routing table in `data/categories.yaml`: one department for each category. |
 | `due_date` | Received date plus 30 days (59-ФЗ, article 12, part 1). For the category `outside_fns`: received date plus 7 days, the term to forward the appeal (59-ФЗ, article 8, part 3). The code takes the received date as the registration date. |
-| `needs_human` | True if one of these is true: confidence is `low`; the category is `other`, `outside_fns` or `complaint`; the appeal has no return address (59-ФЗ, article 11, part 1); the draft check failed two times; a limit stopped the run; the send failed; the agent called `appeal_escalate`. |
+| `needs_human` | True if one of these is true: confidence is `low`; the category is `other`, `outside_fns` or `complaint`; the appeal has no return address or no surname of the author (59-ФЗ, article 11, part 1); the draft check failed two times; a limit stopped the run; the send failed; the agent called `appeal_escalate`. |
 | Salutation | Code adds «Уважаемый(ая) …!» with the real name at send time. |
 | Confirmation card | Code builds it from the state: masked recipient, category, priority, due date, full draft, sources. |
 
@@ -150,7 +150,7 @@ The limits are in code. The values come from the environment.
 | Model steps in one request (`MAX_STEPS`) | 8 | The run stops, `needs_human` becomes true |
 | Tokens in one request (`MAX_TOKENS_PER_REQUEST`) | 30000 | The same |
 | Time for one request (`REQUEST_TIMEOUT_S`) | 45 s | The same |
-| Time for one model call (`MODEL_TIMEOUT_S`) | 30 s | Retry, then the fallback provider, then an error result |
+| Time for one model call (`MODEL_TIMEOUT_S`) | 30 s | After a timeout: the fallback provider. After an HTTP 5xx, a connection error or a reply in a wrong form: one retry, then the fallback provider. Then an error result. All attempts stay inside `REQUEST_TIMEOUT_S`. |
 | The same call with the same arguments | 3 times in a row | The third call does not run, the run stops, `needs_human` becomes true |
 | Time for one tool call | 5 s | `service_failure` |
 | Searches in one request | 3 | `business_rule` with a hint: write the draft or call `appeal_escalate` |
@@ -172,12 +172,15 @@ The limits are in code. The values come from the environment.
 | Send with no draft, or when a person must decide | `business_rule`. Nothing is sent. | `tests/test_harness.py` |
 | Confirmation with a wrong action id, by a different operator, or too late | Error result. Nothing is sent. | `tests/test_harness.py` |
 | Second confirmation | The reply is not sent again. | `tests/test_harness.py` |
-| The send fails after the operator confirms | The reply is not sent again. The appeal goes to a person. | `tests/test_harness.py` |
+| The send fails after the operator confirms | No row is written. The reply is not sent again. The appeal goes to a person. | `tests/test_harness.py`, `tests/test_tools.py` |
+| Two sessions for one appeal | The second send is refused. The appeal has one reply. | `tests/test_harness.py` |
+| The process stops after the send and before the state is saved | A repeat confirmation sees the reply in `outbox`, repairs the state and sends nothing. | `tests/test_harness.py` |
+| The process stops during a tool call | The next request closes the open tool call with `service_failure`, so the model input stays valid. | `tests/test_harness.py` |
 | Appeal with no return address | `needs_human` is true. The send action is closed. | `tests/test_harness.py` |
 | Appeal outside the tax service, complaint about officials, unclear appeal | `needs_human` is true. The agent calls `appeal_escalate`. | `tests/test_tools.py` |
 | The model repeats the same call | The loop guard stops the run on the third call. | `tests/test_harness.py` |
 | Step, token or time limit | The run stops. The appeal goes to a person. | `tests/test_harness.py` |
-| The model provider does not answer | Retry, then the fallback provider. Then an error result with the code `model_unavailable`. The session stays usable. | `tests/test_harness.py` |
+| The model provider does not answer or sends a reply in a wrong form | Retry or the fallback provider. Then an error result with the code `model_unavailable`. The session stays usable. | `tests/test_harness.py`, `tests/test_llm.py` |
 
 ## 8. State and trace
 
