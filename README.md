@@ -65,7 +65,7 @@ One appeal gets one reply. To do the test again, use another appeal (`A-003` …
 | `POST /sessions`, body `{"appeal_id": "A-001"}` | Opens a session for one appeal. Gives `session_id`. |
 | `POST /sessions/{id}/messages`, body `{"text": "..."}` | Sends a message of the operator. Gives the answer of the agent or the confirmation card. |
 | `POST /sessions/{id}/confirm`, body `{"action_id": "...", "decision": "approve"}` | Approves or rejects the action that waits. `decision` is `approve` or `reject`. |
-| `GET /sessions/{id}` | Gives the status, the card, the action that waits and the dialogue. |
+| `GET /sessions/{id}` | Gives the status, the card, the action that waits and the dialogue: the operator messages and the agent replies, with no tool calls. |
 | `GET /health` | Gives `ok`. |
 
 Each response has `status` (`answer`, `needs_confirmation` or `error`) and `request_id`. The client reads `status`, not the text of the model.
@@ -243,7 +243,7 @@ Why: the model timeouts came from the hidden reasoning of the model, not from a 
 
 `{"effort": "medium"}` and `{"max_tokens": 1000}` gave the same result as `low`: for this model, the hidden reasoning is on or off.
 
-What it costs: the trace has no long hidden reasoning. The system prompt asks for one or two sentences before each tool call: what the agent does and why. With low effort and this prompt line, a reply has the tool call and a text of about 115 characters, for example «Готовлю вежливый ответ заявителю … затем сохраню черновик», in 3.3 to 5.2 s (one call took 12.1 s). When a reply has tool calls and no hidden reasoning, the trace row of the model keeps this text in the field `reasoning`. The text also stays in the history and in the context of the next steps, so the operator sees it in the dialogue too.
+What it costs: the trace has no long hidden reasoning. The system prompt asks for one or two sentences before each tool call: what the agent does and why. With low effort and this prompt line, a reply has the tool call and a text of about 115 characters, for example «Готовлю вежливый ответ заявителю … затем сохраню черновик», in 3.3 to 5.2 s (one call took 12.1 s). When a reply has tool calls and no hidden reasoning, the trace row of the model keeps this text in the field `reasoning`. The text also stays in the history of the session and in the context of the next steps. The dialogue for the operator (`GET /sessions/{id}` and the chat of the interface) does not show it. The trace screen shows it.
 
 Live `make scenarios` on 2026-12-20, 15 runs each:
 

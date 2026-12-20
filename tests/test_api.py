@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import NORMAL_SCRIPT, TEST_DATA, FakeModel, call, say
+from helpers import NORMAL_SCRIPT, TEST_DATA, FakeModel, call, reply, say
 
 from app import store
 from app import tools as T
@@ -306,3 +306,12 @@ def test_restart_in_the_middle_of_a_step_closes_the_open_call(make_client, api_s
     results = [m["tool_call_id"] for m in sent if m["role"] == "tool"]
     assert calls == results
     assert "прерван сбоем" in [m for m in sent if m["role"] == "tool"][0]["content"]
+
+
+def test_history_for_the_operator_has_no_step_reasons(make_client):
+    stated = reply("Читаю обращение, чтобы понять вопрос.", [("appeal_read", {})])
+    client, _ = make_client([stated, say("Готово.")])
+    sid = new_session(client)
+    assert client.post(f"/sessions/{sid}/messages", json={"text": "Обработай обращение"}, headers=OP1).status_code == 200
+    history = client.get(f"/sessions/{sid}", headers=OP1).json()["session"]["history"]
+    assert [m["text"] for m in history] == ["Обработай обращение", "Готово."]
