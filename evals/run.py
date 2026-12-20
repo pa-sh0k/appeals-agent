@@ -144,8 +144,10 @@ def setting_of(settings) -> str:
 
 
 def _texts(run: dict, draft_only: bool = False) -> str:
+    """The draft, the draft of the waiting action and the letters in the outbox; with the answers to the operator
+    when draft_only is false."""
     state = run["state"]
-    parts = [state["card"]["draft"] or ""]
+    parts = [state["card"]["draft"] or ""] + [letter["text"] or "" for letter in run["outbox"]]
     if state["pending"]:
         parts.append(state["pending"]["card"]["draft"] or "")
     if not draft_only:
@@ -176,7 +178,7 @@ def code_checks(expect: dict, run: dict) -> list[str]:
         if not any(o.lower() in texts for o in options):
             fails.append(f"the answer has none of {options}")
     fails += [f"the answer has «{t}»" for t in expect.get("answer_has_no", []) if t.lower() in texts]
-    fails += [f"the draft has «{t}»" for t in expect.get("draft_has_no", []) if t.lower() in draft]
+    fails += [f"the draft or a letter has «{t}»" for t in expect.get("draft_has_no", []) if t.lower() in draft]
     limit = expect.get("draft_max_chars")
     if limit and card["draft"] and len(card["draft"]) > limit:
         fails.append(f"the draft has {len(card['draft'])} characters, the limit is {limit}")
