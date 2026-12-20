@@ -157,6 +157,8 @@ The limits are in code. The values come from the environment.
 | Operator message (`MAX_MESSAGE_CHARS`) | 2000 characters | Error result `message_too_long` |
 | Pending action (`PENDING_TTL_S`) | 600 s | The action is cancelled |
 
+The hidden reasoning of the model makes one call slow. In direct calls to `z-ai/glm-5.3` on OpenRouter (one tool, a draft of about 300 words, 6 calls for each setting) the default request gave 3,500 to 6,500 reasoning tokens and took 10.9 to 26.6 s ($0.006 to $0.015 for one call). With `"reasoning": {"effort": "low"}` it gave 0 to 35 reasoning tokens and took 2.0 to 8.3 s (about $0.001). So `LLM_EXTRA_BODY` (and `LLM_FALLBACK_EXTRA_BODY` for the fallback provider) adds a JSON object to the request body, and `.env.example` sets low effort. This keeps one call inside `MODEL_TIMEOUT_S`. The cost: the trace has no long hidden reasoning. The prompt asks for one or two sentences before each tool call (what the agent does and why), and the trace keeps this text as the reasoning of the step.
+
 ## 7. Error scenarios
 
 | Scenario | What the agent does | Test |
@@ -189,4 +191,4 @@ Fields: `session_id`, `operator_id`, `appeal_id`, `status` (`idle`, `needs_confi
 
 Facts that an action depends on are fields, not text in the history: the confirmation is the field `pending`, the found documents are the field `retrieved`, the triage and the draft are in `card`.
 
-The trace has one row for each step: time, request id, session id, step, kind (`model`, `tool`, `guard`, `confirm`, `limit`), name, input, output, reasoning text, tokens in and out, cost, duration, error. Personal data is masked. `make demo` prints the trace during the run. `make trace` prints the trace of the last session.
+The trace has one row for each step: time, request id, session id, step, kind (`model`, `tool`, `guard`, `confirm`, `limit`), name, input, output, reasoning text (the hidden reasoning, or with no hidden reasoning the text that came with the tool calls), tokens in and out, cost, duration, error. Personal data is masked. `make demo` prints the trace during the run. `make trace` prints the trace of the last session.

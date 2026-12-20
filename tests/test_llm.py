@@ -17,6 +17,7 @@ class FakeClient:
     """Stands in for the OpenAI client. Each item is a dict to return or an exception to raise."""
 
     calls = []
+    bodies = []
 
     def __init__(self, base_url, api_key, max_retries):
         self.base_url = base_url
@@ -25,6 +26,7 @@ class FakeClient:
     def create(self, **kwargs):
         item = FakeClient.script[self.base_url].pop(0)
         FakeClient.calls.append((self.base_url, kwargs["timeout"]))
+        FakeClient.bodies.append((self.base_url, kwargs.get("extra_body")))
         if isinstance(item, Exception):
             raise item
         if isinstance(item, float):
@@ -38,6 +40,7 @@ def model(monkeypatch):
     monkeypatch.setattr(llm, "OpenAI", FakeClient)
     monkeypatch.setattr(llm, "RETRY_PAUSES_S", (0, 0))
     FakeClient.calls = []
+    FakeClient.bodies = []
     settings = load_settings(llm_base_url="http://primary", llm_api_key="k", llm_model="m",
                              llm_fallback_base_url="http://fallback", llm_fallback_model="f", model_timeout_s=10)
     return llm.make_model(settings)
@@ -126,3 +129,38 @@ def test_session_stays_usable_when_all_attempts_time_out(model, settings):
     assert state["status"] == "idle" and not state["pending"]
     FakeClient.script = {"http://primary": [GOOD]}
     assert harness.handle_message(sid, "op-1", "Продолжай")["text"] == "Готово."
+
+
+LOW = {"reasoning": {"effort": "low"}}
+
+
+def test_extra_body_goes_to_each_provider_and_keeps_the_usage_field(model):
+    settings = load_settings(llm_base_url="https://openrouter.test/api/v1", llm_api_key="k", llm_model="m",
+                             llm_extra_body={**LOW, "usage": {"include": False}},
+                             llm_fallback_base_url="http://fallback", llm_fallback_model="f",
+                             llm_fallback_extra_body={"temperature_note": 1}, model_timeout_s=10)
+    FakeClient.script = {"https://openrouter.test/api/v1": [TIMEOUT], "http://fallback": [GOOD]}
+    llm.make_model(settings)([], [], 30)
+    assert FakeClient.bodies == [("https://openrouter.test/api/v1", {**LOW, "usage": {"include": True}}),
+                                 ("http://fallback", {"temperature_note": 1})]
+
+
+def test_empty_extra_body_sends_no_extra_fields(model):
+    FakeClient.script = {"http://primary": [GOOD]}
+    single(llm_extra_body={})([], [], 30)
+    assert FakeClient.bodies == [("http://primary", None)]
+
+
+def test_extra_body_comes_from_the_environment(monkeypatch):
+    monkeypatch.setenv("LLM_EXTRA_BODY", '{"reasoning": {"effort": "low"}}')
+    monkeypatch.setenv("LLM_FALLBACK_EXTRA_BODY", "")
+    settings = load_settings()
+    assert settings.llm_extra_body == LOW and settings.llm_fallback_extra_body == {}
+
+
+@pytest.mark.parametrize("name", ["LLM_EXTRA_BODY", "LLM_FALLBACK_EXTRA_BODY"])
+@pytest.mark.parametrize("value", ['["low"]', "effort=low", '"low"', '{"reasoning": '])
+def test_extra_body_that_is_not_a_json_object_stops_the_start(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(SystemExit, match=f"{name} must be a JSON object"):
+        load_settings()

@@ -187,10 +187,12 @@ class Harness:
                 state[key] += reply[key]
                 usage[key] += reply[key]
             calls = reply["tool_calls"]
+            # With no hidden reasoning, the short text that comes with the tool calls is the stated reason.
+            reasoning = reply["reasoning"] or (reply["content"].strip() if calls else "")
             self._trace(
                 state, run, "model", reply["model"], input=context_info,
                 output={"text": reply["content"], "tool_calls": [{c["name"]: c["arguments"]} for c in calls]},
-                reasoning=reply["reasoning"], tokens_in=reply["tokens_in"], tokens_out=reply["tokens_out"],
+                reasoning=reasoning, tokens_in=reply["tokens_in"], tokens_out=reply["tokens_out"],
                 cost_usd=reply["cost_usd"], duration_ms=int((time.monotonic() - started) * 1000),
             )
             message = {"role": "assistant", "content": reply["content"]}
