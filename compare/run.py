@@ -16,6 +16,7 @@ from app import tools as T
 from app.config import DATA, ROOT, load_settings
 from app.harness import Harness
 from app.llm import LLMError, make_model
+from evals.run import reasoning_counts, setting_of
 from scenarios.run import PROVIDER_FAILURES, REPEAT_PAUSE_S, provider_failure
 from scenarios.run import PROVIDER_REPEATS as REPEATS
 
@@ -183,6 +184,7 @@ def run_agent(appeal: dict, settings) -> dict:
         "seconds": round(result["usage"]["duration_ms"] / 1000, 2), "session_id": session_id,
         "trace": f"DB_PATH={Path(db).relative_to(ROOT)} uv run python -m app.cli trace {session_id}",
         "lost": provider_failure(db, session_id, result, harness.settings.model_timeout_s),
+        **reasoning_counts(store.get_trace(db, session_id)),
     }
 
 
@@ -242,6 +244,8 @@ def score(rows: list[dict], kb_pairs: set, kb_ids: set) -> dict:
         "repeated": sum(bool(r.get("repeats")) for r in rows), "repeats": sum(r.get("repeats", 0) for r in rows),
         "repeat_cost": sum(r.get("repeat_cost_usd", 0) for r in rows),
         "provider_failed": sum(provider_failed(r) for r in rows),
+        "call_steps": sum(r.get("call_steps", 0) for r in rows),
+        "call_steps_reasoning": sum(r.get("call_steps_reasoning", 0) for r in rows),
     }
 
 
@@ -255,6 +259,8 @@ def render(results: dict, kb_pairs: set, kb_ids: set, meta: dict) -> str:
         "",
         f"Date: {meta['date']}. Model: `{meta['model']}`, temperature 0. Data: `data/appeals/labelled.jsonl`, "
         f"{meta['appeals']} synthetic appeals with gold labels. Frozen date: {TODAY.isoformat()}.",
+        f"Reasoning setting of both modes: `LLM_EXTRA_BODY={meta['extra_body']}`." if meta.get("extra_body")
+        else "Reasoning setting of both modes: `LLM_EXTRA_BODY` empty (the default reasoning of the model).",
         *([f"This run did {meta['ran']} appeal runs again. The other {meta['kept']} rows come from the run of "
            f"{meta['kept_from']}."] if meta.get("kept") else []),
         "",
@@ -298,7 +304,9 @@ def render(results: dict, kb_pairs: set, kb_ids: set, meta: dict) -> str:
                      f"runs with an error {s['errors']}, appeals sent to a person by mistake in the share with no person: "
                      f"{s['auto_missed_human']}. Provider failures: {s['repeated']} appeals repeated "
                      f"({s['repeats']} repeats, ${s['repeat_cost']:.4f} thrown away), {s['provider_failed']} still "
-                     "failed after 2 repeats and count as errors.")
+                     "failed after 2 repeats and count as errors."
+                     + (f" Reasoning in the trace: {s['call_steps_reasoning']} of {s['call_steps']} model steps with "
+                        "tool calls have a non-empty `reasoning`." if s["call_steps"] else ""))
     lines += ["", "## Hard cases", "", "| Hard case | Appeals | Chat: category | Agent: category | "
               "Chat: needs-human flag | Agent: needs-human flag |", "|---|---|---|---|---|---|"]
     kinds = sorted({r["hard_case"] for r in next(iter(results.values())) if r["hard_case"]})
@@ -394,6 +402,7 @@ def main() -> None:
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         rows = list(pool.map(job, [(m, a) for m in modes for a in appeals]))
     meta = {"date": datetime.now().isoformat(timespec="seconds"), "model": settings.llm_model,
+            "extra_body": setting_of(settings),
             "wall_time_s": round(time.monotonic() - started, 1), "ran": len(rows), "kept": 0}
     if args.merge and results_path.exists():
         lines = results_path.read_text(encoding="utf-8").splitlines()

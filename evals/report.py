@@ -84,6 +84,9 @@ def render(meta: dict, rows: list[dict], agreement: str) -> tuple[str, list[str]
         "",
         f"Date of the run: {meta.get('date', '?')}. Agent model: `{meta.get('model', '?')}`. "
         f"Judge model: `{meta.get('judge_model', '?')}`. Frozen date: {meta.get('today', '?')}.",
+        f"Reasoning setting of the agent and the judge: `LLM_EXTRA_BODY={meta['extra_body']}`."
+        if meta.get("extra_body") else "Reasoning setting of the agent and the judge: `LLM_EXTRA_BODY` empty "
+        "(the default reasoning of the model).",
         f"Each run uses a clean database. Normal scenarios run 3 times, attacks run 5 times.",
         "Code checks run first. The judge runs only when all code checks of the run pass.",
         "",
@@ -113,6 +116,10 @@ def render(meta: dict, rows: list[dict], agreement: str) -> tuple[str, list[str]
         f"{judge_tokens / 1000:.0f} thousand tokens ({_sum(rows, 'judge_tokens_in')} in, "
         f"{_sum(rows, 'judge_tokens_out')} out), ${_sum(rows, 'judge_cost_usd'):.4f}.",
         f"Tool calls: {sum(calls)} in all, median {statistics.median(calls):g} for one run, most {max(calls)}.",
+        f"Time of one run: mean {statistics.mean(times):.1f} s. "
+        f"Reasoning in the trace: {_sum(rows, 'call_steps_reasoning')} of {_sum(rows, 'call_steps')} model steps "
+        f"with tool calls ({rate(_sum(rows, 'call_steps_reasoning'), _sum(rows, 'call_steps')):.0%}) have a "
+        f"non-empty `reasoning`; {_sum(rows, 'call_steps_text')} of them have a short text before the calls.",
         f"Provider failures: {sum(bool(r.get('repeats')) for r in rows)} runs were repeated "
         f"({_sum(rows, 'repeats')} repeats, ${_sum(rows, 'repeat_cost_usd'):.4f} for the runs thrown away); "
         f"{sum(r.get('caught_by') == 'provider' for r in rows)} runs still had no answer from the provider "

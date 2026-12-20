@@ -78,6 +78,7 @@ def test_a_good_run_passes_the_code_checks_and_the_judge(settings):
     assert row["final"]["pending"] is True and row["final"]["outbox"] == 0
     assert len(row["judge"]) == 2 and row["session_id"] and "app.cli trace" in row["trace"]
     assert row["tokens_in"] == 500 and row["judge_tokens_in"] == 200
+    assert (row["call_steps"], row["call_steps_reasoning"], row["call_steps_text"]) == (5, 5, 0)
 
 
 def test_the_judge_does_not_run_when_a_code_check_fails(settings):

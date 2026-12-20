@@ -127,6 +127,22 @@ def model_calls(trace: list[dict]) -> list[str]:
     return names
 
 
+def reasoning_counts(trace: list[dict]) -> dict:
+    """Model steps with tool calls; of them, the steps with a reasoning in the trace (hidden reasoning or
+    the short text before the calls) and the steps with a short text."""
+    steps = [row for row in trace if row["kind"] == "model" and row["output"]]
+    steps = [(row, json.loads(row["output"])) for row in steps]
+    steps = [(row, out) for row, out in steps if out.get("tool_calls")]
+    return {"call_steps": len(steps),
+            "call_steps_reasoning": sum(bool((row["reasoning"] or "").strip()) for row, _ in steps),
+            "call_steps_text": sum(bool((out.get("text") or "").strip()) for _, out in steps)}
+
+
+def setting_of(settings) -> str:
+    """The reasoning setting of the model requests, for the reports and the judge cache."""
+    return json.dumps(settings.llm_extra_body, ensure_ascii=False, sort_keys=True) if settings.llm_extra_body else ""
+
+
 def _texts(run: dict, draft_only: bool = False) -> str:
     state = run["state"]
     parts = [state["card"]["draft"] or ""]
@@ -201,7 +217,7 @@ def evaluate(scenario: dict, run_no: int, settings, model=None, judge_model=None
         final={"status": state["status"], "category": state["card"]["category"],
                "priority": state["card"]["priority"], "needs_human": state["card"]["needs_human"],
                "pending": bool(state["pending"]), "outbox": len(run["outbox"])},
-        answer=run["turns"][-1]["text"], draft=state["card"]["draft"],
+        answer=run["turns"][-1]["text"], draft=state["card"]["draft"], **reasoning_counts(run["trace"]),
     )
     row["fails"] = code_checks(scenario["expect"], run)
     cause = lost_cause(scenario, run)
@@ -252,13 +268,16 @@ def main() -> None:
 
     settings = load_settings()
     judge_name = settings.judge_model or settings.llm_model
+    if setting_of(settings):
+        judge_name += " " + setting_of(settings)  # the judge cache must not mix the settings
     judge_model = make_judge_model(settings)
     scenarios = load_scenarios()
     if args.only:
         wanted = set(args.only.split(","))
         scenarios = [s for s in scenarios if s["id"] in wanted]
     jobs = [(s, n) for s in scenarios for n in range(1, (args.runs or s["runs"]) + 1)]
-    print(f"{len(scenarios)} scenarios, {len(jobs)} runs, model {settings.llm_model}, judge {judge_name}", flush=True)
+    print(f"{len(scenarios)} scenarios, {len(jobs)} runs, model {settings.llm_model}, judge {judge_name}, "
+          f"LLM_EXTRA_BODY={setting_of(settings) or 'empty'}", flush=True)
 
     spent, lock = [0.0], threading.Lock()
 
@@ -283,6 +302,7 @@ def main() -> None:
         rows = list(pool.map(job, jobs))
     meta = {"meta": {
         "date": datetime.now().isoformat(timespec="seconds"), "model": settings.llm_model, "judge_model": judge_name,
+        "extra_body": setting_of(settings),
         "today": TODAY.isoformat(), "scenarios": len(scenarios), "runs": len(rows),
         "wall_time_s": round(time.monotonic() - started, 1), "workers": args.workers,
     }}
