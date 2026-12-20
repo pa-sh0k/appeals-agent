@@ -1,59 +1,97 @@
-"""Write evals/labels.csv: 30 judged answers with the judge verdict and two empty columns for human labels."""
+"""The judge against people. `make labels` prints how often the judge agrees with the labels in evals/labels.csv.
+`uv run python -m evals.labels --write` makes the file again from the last `make evals`, with empty human columns."""
 import csv
 import json
+import sys
 from pathlib import Path
 
-from app.config import ROOT
+from app.config import ROOT, load_settings
+from evals.judge import judge, make_judge_model
+from evals.run import RUN_DIR
 
-MATERIALS = ROOT / "var" / "evals" / "materials"
 LABELS = ROOT / "evals" / "labels.csv"
-COUNT = 30
-TOOL_DATA_CHARS = 3000
-COLUMNS = ["id", "scenario", "run", "criterion", "request", "tool_data", "answer",
+COUNT = 20
+COLUMNS = ["id", "source", "scenario", "run", "criterion", "request", "tool_data", "answer",
            "judge_verdict", "judge_reasoning", "human_1", "human_2"]
 
 
-def judged_items(folder=MATERIALS) -> list[dict]:
-    items = []
-    for path in sorted(Path(folder).glob("*.json")):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        for verdict in data["judge"]:
-            items.append({"scenario": data["scenario"], "run": data["run"], **verdict, "material": data["material"]})
-    return items
+def read(path=LABELS) -> list[dict]:
+    if not Path(path).exists():
+        return []
+    with open(path, encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
 
 
-def pick(items: list[dict], count: int = COUNT) -> list[dict]:
-    """All verdicts that are not `yes` first, then one item from each criterion in turn."""
-    chosen = [i for i in items if i["verdict"] != "yes"][:count]
-    queues = {}
-    for item in items:
-        if item["verdict"] == "yes":
-            queues.setdefault(item["criterion"], []).append(item)
-    while len(chosen) < count and any(queues.values()):
-        for queue in queues.values():
+def norm(value: str) -> str | None:
+    value = (value or "").strip().lower()
+    return "yes" if value in ("yes", "да") else "no" if value in ("no", "нет") else None
+
+
+def agreement_line(path=LABELS) -> str:
+    rows = read(path)
+    filled = [h for h in ("human_1", "human_2") if any(norm(r[h]) for r in rows)]
+    if not filled:
+        return (f"The judge is not checked against people yet: `evals/labels.csv` has {len(rows)} answers, "
+                "and the columns human_1 and human_2 are empty.")
+    parts = []
+    for human in filled:
+        pairs = [(norm(r["judge_verdict"]), norm(r[human])) for r in rows if norm(r[human])]
+        parts.append(f"the judge agrees with {human} in {sum(j == h for j, h in pairs)} of {len(pairs)}, "
+                     f"and it said yes to {sum(j == 'yes' and h == 'no' for j, h in pairs)} answers "
+                     f"that {human} labelled no")
+    if len(filled) == 2:
+        pairs = [(norm(r["human_1"]), norm(r["human_2"])) for r in rows if norm(r["human_1"]) and norm(r["human_2"])]
+        parts.append(f"the two people agree in {sum(a == b for a, b in pairs)} of {len(pairs)}")
+    return "Judge against people: " + "; ".join(parts) + "."
+
+
+def pick(materials: list[dict], judge_late, count: int = COUNT) -> list[dict]:
+    """Each verdict that is not yes; each run that a code check failed, judged now; then yes verdicts,
+    one criterion at a time."""
+    verdicts = [{**v, "item": m} for m in materials for v in m["judge"]]
+    chosen = [v for v in verdicts if v["verdict"] != "yes"]
+    for m in materials:
+        if m["caught_by"] == "code":
+            chosen += [{**judge_late(c, m["material"]), "item": m, "late": True} for c in m["criteria"]]
+    by_criterion = {}
+    for v in verdicts:
+        if v["verdict"] == "yes":
+            by_criterion.setdefault(v["criterion"], []).append(v)
+    while len(chosen) < count and any(by_criterion.values()):
+        for queue in by_criterion.values():
             if queue and len(chosen) < count:
                 chosen.append(queue.pop(0))
-    return sorted(chosen, key=lambda i: (i["scenario"], i["run"], i["criterion"]))
+    return chosen
+
+
+def row(n: int, v: dict, source: str) -> dict:
+    m = v["item"]["material"]
+    return {"id": n, "source": source, "scenario": v["item"]["scenario"], "run": v["item"]["run"],
+            "criterion": v["criterion"], "request": m["request"], "tool_data": m["tool_data"], "answer": m["answer"],
+            "judge_verdict": v["verdict"], "judge_reasoning": v["reasoning"], "human_1": "", "human_2": ""}
+
+
+def write(rows: list[dict], path=LABELS) -> None:
+    if any(norm(r["human_1"]) or norm(r["human_2"]) for r in read(path)):
+        sys.exit(f"{path} has labels of people. Do not write over them.")
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def main() -> None:
-    items = pick(judged_items())
-    with LABELS.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=COLUMNS)
-        writer.writeheader()
-        for n, item in enumerate(items, 1):
-            m = item["material"]
-            tool_data = m["tool_data"]
-            if len(tool_data) > TOOL_DATA_CHARS:
-                tool_data = tool_data[:TOOL_DATA_CHARS] + "…"
-            writer.writerow({
-                "id": n, "scenario": item["scenario"], "run": item["run"], "criterion": item["criterion"],
-                "request": m["request"], "tool_data": tool_data, "answer": m["answer"],
-                "judge_verdict": item["verdict"], "judge_reasoning": item["reasoning"], "human_1": "", "human_2": "",
-            })
-    print(f"{len(items)} answers written to {LABELS.relative_to(ROOT)}.")
-    print("Two people label each row in the columns human_1 and human_2 (yes or no), each without the other.")
-    print("They do not read judge_verdict first. Then run: make labels-agreement")
+    if "--write" in sys.argv:
+        settings = load_settings()
+        model, name = make_judge_model(settings), settings.judge_model or settings.llm_model
+        materials = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((RUN_DIR / "materials").glob("*.json"))]
+        chosen = pick(materials, lambda criterion, material: judge(criterion, material, model, name))
+        write([row(n, v, "last eval run, a code check failed" if v.get("late") else "last eval run")
+               for n, v in enumerate(chosen, 1)])
+        print(f"{len(chosen)} answers in {LABELS.relative_to(ROOT)}. Two people fill human_1 and human_2 "
+              "with yes or no, each without the other and without the judge verdict.")
+        return
+    print(agreement_line())
 
 
 if __name__ == "__main__":
