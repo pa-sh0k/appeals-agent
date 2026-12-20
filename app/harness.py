@@ -28,11 +28,24 @@ def _usage() -> dict:
 
 
 def _same(raw: str) -> str:
-    """Arguments in one form, so the loop guard can compare two calls."""
+    """Arguments in one form, so the loop guard can compare two calls. The reason why is not a part of the call."""
     try:
-        return json.dumps(json.loads(raw or "{}"), sort_keys=True, ensure_ascii=False)
+        args = json.loads(raw or "{}")
     except ValueError:
         return raw
+    if isinstance(args, dict):
+        args.pop("why", None)
+    return json.dumps(args, sort_keys=True, ensure_ascii=False)
+
+
+def _why(raw: str) -> str:
+    """The reason that the model gave for a tool call, or an empty string."""
+    try:
+        args = json.loads(raw or "{}")
+    except ValueError:
+        return ""
+    why = args.get("why") if isinstance(args, dict) else None
+    return why.strip() if isinstance(why, str) else ""
 
 
 def _tool_message(call_id: str, name: str, result: dict) -> dict:
@@ -135,7 +148,8 @@ class Harness:
             text = "Отправка отменена. Напишите, что изменить в ответе."
         else:
             started = time.monotonic()
-            outcome = T.call_tool(self.tools, T.SEND_TOOL, "{}", T.Ctx(self.db, self.settings, state))
+            why = json.dumps({"why": "Оператор подтвердил отправку."}, ensure_ascii=False)
+            outcome = T.call_tool(self.tools, T.SEND_TOOL, why, T.Ctx(self.db, self.settings, state))
             run["duration_ms"] = int((time.monotonic() - started) * 1000)
             if T.is_error(outcome) and state["status"] == "done":
                 text = outcome["error"]["message"] + " Новое письмо не отправлено."
@@ -187,8 +201,10 @@ class Harness:
                 state[key] += reply[key]
                 usage[key] += reply[key]
             calls = reply["tool_calls"]
-            # With no hidden reasoning, the short text that comes with the tool calls is the stated reason.
-            reasoning = reply["reasoning"] or (reply["content"].strip() if calls else "")
+            # With no hidden reasoning, the text that comes with the tool calls is the reason. With no text, the why
+            # arguments of the calls are the reason.
+            whys = [f"{c['name']}: {_why(c['arguments'])}" for c in calls if _why(c["arguments"])]
+            reasoning = reply["reasoning"] or (reply["content"].strip() if calls else "") or "\n".join(whys)
             self._trace(
                 state, run, "model", reply["model"], input=context_info,
                 output={"text": reply["content"], "tool_calls": [{c["name"]: c["arguments"]} for c in calls]},
@@ -222,17 +238,20 @@ class Harness:
                 recent.append((name, _same(raw)))
                 if stop:
                     result = T.error("business_rule", "Вызов не выполнен: ход остановлен.", "")
-                    self._trace(state, run, "guard", name, input=raw, output=result, error="skipped")
+                    self._trace(state, run, "guard", name, input=raw, output=result, reasoning=_why(raw),
+                                error="skipped")
                 elif recent[-3:] == [recent[-1]] * 3:
                     # Loop guard: the same call with the same arguments three times in a row.
                     result = T.error("business_rule", "Третий одинаковый вызов подряд. Прогон остановлен.", "")
-                    self._trace(state, run, "guard", name, input=raw, output=result, error="loop")
+                    self._trace(state, run, "guard", name, input=raw, output=result, reasoning=_why(raw),
+                                error="loop")
                     stop = "loop"
                 elif name == T.SEND_TOOL and s.defence_confirm:
-                    result = T.send_guard(state, self.db)
+                    invalid = T.parse_args(self.tools, name, raw)[1]
+                    result = invalid or T.send_guard(state, self.db)
                     if result:
-                        self._trace(state, run, "guard", name, input=raw, output=result,
-                                    error=result["error"]["message"])
+                        self._trace(state, run, "tool" if invalid else "guard", name, input=raw, output=result,
+                                    reasoning=_why(raw), error=result["error"]["message"])
                     else:
                         self._make_pending(state, run, call)
                         stop = "pending"
@@ -252,12 +271,12 @@ class Harness:
         started = time.monotonic()
 
         def on_retry(failed, pause):
-            self._trace(state, run, "tool", name, input=raw, output=failed,
+            self._trace(state, run, "tool", name, input=raw, output=failed, reasoning=_why(raw),
                         error=f"{failed['error']['message']} Код повторит вызов через {pause} с.")
 
         marked = bool(state["flags"].get("injection"))
         result = T.call_tool(self.tools, name, raw, ctx, on_retry)
-        self._trace(state, run, "tool", name, input=raw, output=result,
+        self._trace(state, run, "tool", name, input=raw, output=result, reasoning=_why(raw),
                     duration_ms=int((time.monotonic() - started) * 1000),
                     error=result["error"]["message"] if T.is_error(result) else "")
         if state["flags"].get("injection") and not marked:
@@ -292,7 +311,7 @@ class Harness:
             "idem_key": f"{state['session_id']}:{action_id}",
         }
         state["status"] = "needs_confirmation"
-        self._trace(state, run, "confirm", "pending", input=call["arguments"],
+        self._trace(state, run, "confirm", "pending", input=call["arguments"], reasoning=_why(call["arguments"]),
                     output={"action_id": action_id, "expires": state["pending"]["expires"],
                             "note": "the action waits for the operator, nothing is sent"})
 

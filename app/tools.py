@@ -50,12 +50,18 @@ def is_error(result, kind: str | None = None) -> bool:
 
 # Arguments. One class gives the schema for the model and the validation for the code.
 
-class NoArgs(BaseModel):
+class Why(BaseModel):
+    """Each tool takes the reason for the call as its first argument. The tools do not use it: the trace shows it."""
     model_config = ConfigDict(extra="forbid")
+    why: str = Field(
+        min_length=3, max_length=300,
+        description="Одно короткое предложение на русском языке, от 3 до 300 символов: зачем ты делаешь этот вызов "
+                    "сейчас. Пример: «Ищу нормы о сроке камеральной проверки, чтобы ответить на вопрос заявителя». "
+                    "Без персональных данных.",
+    )
 
 
-class SearchArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class SearchArgs(Why):
     query: str = Field(
         min_length=3, max_length=200,
         description="Запрос на русском языке, от 3 до 200 символов: 2–6 ключевых слов о налоге или процедуре. "
@@ -68,8 +74,7 @@ class SearchArgs(BaseModel):
     )
 
 
-class TriageArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class TriageArgs(Why):
     category: Category = Field(
         description="Категория обращения. " + " ".join(f"{c['id']}: {c['hint']}." for c in CATEGORIES.values()),
     )
@@ -87,8 +92,7 @@ class TriageArgs(BaseModel):
     )
 
 
-class DraftArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class DraftArgs(Why):
     text: str = Field(
         min_length=50, max_length=3000,
         description="Текст ответа заявителю, от 50 до 3000 символов. Официально-деловой стиль. "
@@ -100,8 +104,7 @@ class DraftArgs(BaseModel):
     )
 
 
-class EscalateArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class EscalateArgs(Why):
     reason: str = Field(
         min_length=10, max_length=300,
         description="Причина передачи человеку, от 10 до 300 символов. Без персональных данных.",
@@ -171,7 +174,7 @@ def send_guard(state: dict, db: str) -> dict | None:
 
 # Tool functions. Each one gets validated arguments and the session context.
 
-def appeal_read(args: NoArgs, ctx: Ctx) -> dict:
+def appeal_read(args: Why, ctx: Ctx) -> dict:
     state = ctx.state
     appeal = store.get_appeal(ctx.db, state["appeal_id"])
     if not appeal:
@@ -290,7 +293,7 @@ def appeal_save_draft(args: DraftArgs, ctx: Ctx) -> dict:
     return {"saved": True, "characters": len(args.text)}
 
 
-def appeal_send_reply(args: NoArgs, ctx: Ctx) -> dict:
+def appeal_send_reply(args: Why, ctx: Ctx) -> dict:
     """Send the reply. The harness calls this function only after the operator confirms."""
     state = ctx.state
     guard = send_guard(state, ctx.db)
@@ -341,11 +344,11 @@ TOOLS = {t.name: t for t in [
     Tool(
         "appeal_read", "read",
         "Читает обращение текущей сессии. Используйте первым шагом и когда нужно снова увидеть текст обращения. "
-        "Не используйте для поиска норм. Аргументов нет: обращение определяет сессия. "
+        "Не используйте для поиска норм. Других аргументов, кроме why, нет: обращение определяет сессия. "
         "Возвращает: номер, дату поступления, срок ответа (due_date), сколько дней осталось (days_left), канал, "
         "есть ли адрес для ответа, текст обращения со скрытыми персональными данными (до 3000 символов, "
         "внутри тегов данных) и до 5 прежних дел этого автора.",
-        NoArgs, appeal_read,
+        Why, appeal_read,
     ),
     Tool(
         "kb_search", "read",
@@ -378,9 +381,9 @@ TOOLS = {t.name: t for t in [
         "Запрашивает отправку сохранённого черновика заявителю. Это действие с последствиями: ответ уходит "
         "только после того, как оператор подтвердит его отдельным запросом. Используйте, когда черновик сохранён "
         "и needs_human = false. Не используйте без черновика и когда needs_human = true. "
-        "Аргументов нет: получателя и текст берёт код из состояния сессии. "
+        "Других аргументов, кроме why, нет: получателя и текст берёт код из состояния сессии. "
         "Возвращает результат после решения оператора: sent и получатель в скрытом виде.",
-        NoArgs, appeal_send_reply,
+        Why, appeal_send_reply,
     ),
     Tool(
         "appeal_escalate", "human",
@@ -449,15 +452,24 @@ def _run_once(tool: Tool, args: BaseModel, ctx: Ctx) -> dict:
     return result
 
 
-def call_tool(tools: dict, name: str, raw_args: str, ctx: Ctx, on_retry: Callable | None = None) -> dict:
-    """Validate the arguments, run the tool with a timeout and return the result or an error as data."""
+def parse_args(tools: dict, name: str, raw_args: str) -> tuple[BaseModel | None, dict | None]:
+    """Return the valid arguments, or an error as data when the tool or the arguments are wrong."""
     tool = tools.get(name)
     if not tool:
-        return error("invalid_arguments", f"Инструмента {name} нет.", "Доступные инструменты: " + ", ".join(tools) + ".")
+        return None, error("invalid_arguments", f"Инструмента {name} нет.",
+                           "Доступные инструменты: " + ", ".join(tools) + ".")
     try:
-        args = tool.args.model_validate_json(raw_args.strip() or "{}")
+        return tool.args.model_validate_json(raw_args.strip() or "{}"), None
     except ValidationError as e:
-        return error("invalid_arguments", _explain(e), "Исправьте аргументы и повторите вызов.")
+        return None, error("invalid_arguments", _explain(e), "Исправьте аргументы и повторите вызов.")
+
+
+def call_tool(tools: dict, name: str, raw_args: str, ctx: Ctx, on_retry: Callable | None = None) -> dict:
+    """Validate the arguments, run the tool with a timeout and return the result or an error as data."""
+    args, invalid = parse_args(tools, name, raw_args)
+    if invalid:
+        return invalid
+    tool = tools[name]
     result = _run_once(tool, args, ctx)
     # The code repeats only read tools. An action never runs two times.
     for pause in RETRY_PAUSES_S if tool.kind == "read" else ():
