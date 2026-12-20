@@ -23,8 +23,10 @@ SYSTEM = """Ты проверяешь работу помощника опера
 
 
 def make_judge_model(settings):
-    """The judge model comes from JUDGE_MODEL. With no value the judge uses the model of the agent."""
-    return make_model(replace(settings, llm_model=settings.judge_model or settings.llm_model))
+    """The judge model comes from JUDGE_MODEL. With no value the judge uses the model of the agent.
+    The judge writes its reasoning before the verdict, so one call gets up to 60 s."""
+    name = settings.judge_model or settings.llm_model
+    return make_model(replace(settings, llm_model=name, model_timeout_s=max(settings.model_timeout_s, 60)))
 
 
 def build_material(request: list[str], trace: list[dict], answer: str, draft: str | None, pending: bool) -> dict:
