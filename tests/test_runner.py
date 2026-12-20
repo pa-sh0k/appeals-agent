@@ -50,8 +50,8 @@ def fake_runs(monkeypatch, outcomes):
     def run_once(scenario, number, settings, repeat=0):
         kind = outcomes[len(calls)]
         calls.append(repeat)
-        return {"id": "s", "run": number, "passed": kind == "pass", "failed": ["x"] if kind == "fail" else [],
-                "lost": "step 1: m: timeout" if kind == "lost" else "", "session": "s-1", "db": "x.db", "cost": 0.01}
+        return {"id": "s", "run": number, "passed": kind == "pass", "failed": ["x"] if "fail" in kind else [],
+                "lost": "step 2: m: timeout" if "lost" in kind else "", "session": "s-1", "db": "x.db", "cost": 0.01}
 
     monkeypatch.setattr(R, "run_once", run_once)
     return calls
@@ -68,6 +68,12 @@ def test_other_failure_does_not_run_again(monkeypatch):
     calls = fake_runs(monkeypatch, ["fail", "pass"])
     r = R.run_with_repeats({"id": "s"}, 1, None)
     assert not r["passed"] and r["repeats"] == 0 and calls == [0]
+
+
+def test_failure_before_a_provider_failure_does_not_run_again(monkeypatch):
+    calls = fake_runs(monkeypatch, ["fail+lost", "pass"])
+    r = R.run_with_repeats({"id": "s"}, 1, None)
+    assert not r["passed"] and r["repeats"] == 0 and calls == [0] and r["failed"] == ["x"]
 
 
 def test_at_most_two_repeats_then_fail(monkeypatch):

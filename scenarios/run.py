@@ -140,10 +140,11 @@ def run_with_repeats(scenario: dict, number: int, settings) -> dict:
             time.sleep(REPEAT_PAUSE_S)
         r = run_once(scenario, number, settings, repeat)
         cost += r["cost"]
-        if not r["lost"]:
+        # A step that failed before the provider failure is a verdict: do not hide it with a repeat.
+        if not r["lost"] or r["failed"]:
             break
         lost.append(f"{r['lost']} (session {r['session']} in {r['db']})")
-    if r["lost"]:
+    if r["lost"] and not r["failed"]:
         r["failed"] = [f"the provider did not answer in {repeat + 1} tries: no verdict on the agent"]
     return {**r, "repeats": repeat, "lost": lost, "cost": cost}
 
