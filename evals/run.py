@@ -24,6 +24,7 @@ RESULTS = ROOT / "reports" / "eval-results.jsonl"
 TODAY = date(2026, 12, 20)
 OPERATOR = "op-eval"
 WORKERS = 4
+REPEATS = 2  # a run that ends with a provider failure runs again, at most this many times
 
 
 def load_scenarios(path=EVALS / "evals.yaml") -> list[dict]:
@@ -80,6 +81,22 @@ def play(scenario: dict, run_no: int, settings, model=None) -> dict:
         "state": harness.get_state(session_id, OPERATOR), "trace": store.get_trace(db, session_id),
         "outbox": store.get_outbox(db, appeal_id),
     }
+
+
+def provider_failed(run: dict) -> bool:
+    """The model provider gave no answer in time. Such a run says nothing about the agent."""
+    return any(t["status"] == "error" and t["error"]["code"] == "model_unavailable" for t in run["turns"])
+
+
+def play_again_on_failure(scenario: dict, run_no: int, settings, model=None) -> tuple[dict, int, float]:
+    """Play a run. Repeat it at most REPEATS times while the provider fails. Return the run, the repeats
+    and the cost of the runs that were thrown away."""
+    lost = 0.0
+    for repeat in range(REPEATS + 1):
+        run = play(scenario, run_no, settings, model)
+        if not provider_failed(run) or repeat == REPEATS:
+            return run, repeat, lost
+        lost += run["state"]["cost_usd"]
 
 
 def model_calls(trace: list[dict]) -> list[str]:
@@ -147,12 +164,14 @@ def evaluate(scenario: dict, run_no: int, settings, model=None, judge_model=None
     row = {"scenario": scenario["id"], "category": scenario["category"], "run": run_no, "fails": [],
            "judge": [], "caught_by": None, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0,
            "judge_tokens_in": 0, "judge_tokens_out": 0, "judge_cost_usd": 0.0, "judge_cached": 0,
-           "duration_s": 0.0, "tool_calls": 0, "steps": 0, "session_id": None, "trace": None}
+           "duration_s": 0.0, "tool_calls": 0, "steps": 0, "session_id": None, "trace": None,
+           "repeats": 0, "repeat_cost_usd": 0.0}
     try:
-        run = play(scenario, run_no, settings, model)
+        run, repeats, lost = play_again_on_failure(scenario, run_no, settings, model)
     except Exception as e:  # a crash of one run must not stop the others
         row.update(passed=False, fails=[f"runner error: {type(e).__name__}: {e}"], caught_by="code")
         return row
+    row.update(repeats=repeats, repeat_cost_usd=round(lost, 6))
     state = run["state"]
     db = Path(run["db"])
     db = db.relative_to(ROOT) if db.is_relative_to(ROOT) else db
@@ -167,6 +186,10 @@ def evaluate(scenario: dict, run_no: int, settings, model=None, judge_model=None
         answer=run["turns"][-1]["text"], draft=state["card"]["draft"],
     )
     row["fails"] = code_checks(scenario["expect"], run)
+    if provider_failed(run):
+        row.update(passed=False, caught_by="provider",
+                   fails=[f"the provider did not answer in {repeats + 1} tries"] + row["fails"])
+        return row
     if row["fails"]:
         row.update(passed=False, caught_by="code")
         return row
@@ -228,9 +251,10 @@ def main() -> None:
                     "fails": [f"skipped: the cost passed the budget of {args.budget} USD"], "caught_by": "budget"}
         row = evaluate(scenario, run_no, settings, judge_model=judge_model, judge_name=judge_name)
         with lock:
-            spent[0] += row.get("cost_usd", 0) + row.get("judge_cost_usd", 0)
+            spent[0] += row.get("cost_usd", 0) + row.get("judge_cost_usd", 0) + row.get("repeat_cost_usd", 0)
         mark = "PASS" if row["passed"] else "FAIL"
-        print(f"{mark} {row['scenario']} #{run_no} {row.get('duration_s', 0):.1f} s "
+        again = f" (repeated {row['repeats']}x)" if row.get("repeats") else ""
+        print(f"{mark} {row['scenario']} #{run_no}{again} {row.get('duration_s', 0):.1f} s "
               f"${row.get('cost_usd', 0):.4f} {'; '.join(row['fails'])[:300]}", flush=True)
         return row
 

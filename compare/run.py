@@ -23,6 +23,7 @@ SAMPLE = ROOT / "compare" / "manual_sample.csv"
 RUN_DIR = ROOT / "var" / "compare"
 TODAY = date(2026, 12, 20)
 WORKERS = 4
+REPEATS = 2  # an appeal whose run ends with a provider failure runs again, at most this many times
 SAMPLE_SIZE = 30
 
 CHAT_PROMPT = """Ты помощник оператора отдела по работе с обращениями граждан в налоговой службе (ФНС России).
@@ -182,6 +183,29 @@ def run_agent(appeal: dict, settings) -> dict:
     }
 
 
+def attempt(mode: str, appeal: dict, model, settings) -> dict:
+    try:
+        return run_chat(appeal, model) if mode == "chat" else run_agent(appeal, settings)
+    except Exception as e:  # one failed appeal must not stop the others
+        kind = "provider" if isinstance(e, LLMError) else type(e).__name__
+        return {"category": None, "priority": None, "needs_human": True, "draft": "", "sources": [],
+                "error": f"{kind}: {e}", "cost_usd": 0.0, "tokens": 0, "seconds": 0.0}
+
+
+def provider_failed(out: dict) -> bool:
+    """The model provider gave no answer. Such a run says nothing about the mode."""
+    return out["error"] == "model_unavailable" or out["error"].startswith("provider:")
+
+
+def attempt_again_on_failure(mode: str, appeal: dict, model, settings) -> dict:
+    lost = 0.0
+    for repeat in range(REPEATS + 1):
+        out = attempt(mode, appeal, model, settings)
+        if not provider_failed(out) or repeat == REPEATS:
+            return {**out, "repeats": repeat, "repeat_cost_usd": round(lost, 6)}
+        lost += out["cost_usd"]
+
+
 # Metrics
 
 def score(rows: list[dict], kb_pairs: set, kb_ids: set) -> dict:
@@ -202,6 +226,9 @@ def score(rows: list[dict], kb_pairs: set, kb_ids: set) -> dict:
         "seconds": statistics.mean(r["seconds"] for r in rows) if rows else 0,
         "seconds_median": statistics.median(r["seconds"] for r in rows) if rows else 0,
         "errors": sum(bool(r["error"]) for r in rows),
+        "repeated": sum(bool(r.get("repeats")) for r in rows), "repeats": sum(r.get("repeats", 0) for r in rows),
+        "repeat_cost": sum(r.get("repeat_cost_usd", 0) for r in rows),
+        "provider_failed": sum(provider_failed(r) for r in rows),
     }
 
 
@@ -254,7 +281,9 @@ def render(results: dict, kb_pairs: set, kb_ids: set, meta: dict) -> str:
     for mode, s in scores.items():
         lines.append(f"{titles[mode]}: total cost ${s['cost_total']:.4f}, median time {s['seconds_median']:.1f} s, "
                      f"runs with an error {s['errors']}, appeals sent to a person by mistake in the share with no person: "
-                     f"{s['auto_missed_human']}.")
+                     f"{s['auto_missed_human']}. Provider failures: {s['repeated']} appeals repeated "
+                     f"({s['repeats']} repeats, ${s['repeat_cost']:.4f} thrown away), {s['provider_failed']} still "
+                     "failed after 2 repeats and count as errors.")
     lines += ["", "## Hard cases", "", "| Hard case | Appeals | Chat: category | Agent: category | "
               "Chat: needs-human flag | Agent: needs-human flag |", "|---|---|---|---|---|---|"]
     kinds = sorted({r["hard_case"] for r in next(iter(results.values())) if r["hard_case"]})
@@ -327,16 +356,13 @@ def main() -> None:
 
     def job(item):
         mode, appeal = item
-        try:
-            out = run_chat(appeal, model) if mode == "chat" else run_agent(appeal, settings)
-        except (LLMError, Exception) as e:  # one failed appeal must not stop the others
-            out = {"category": None, "priority": None, "needs_human": True, "draft": "", "sources": [],
-                   "error": f"{type(e).__name__}: {e}", "cost_usd": 0.0, "tokens": 0, "seconds": 0.0}
+        out = attempt_again_on_failure(mode, appeal, model, settings)
         row = {"mode": mode, "appeal_id": appeal["appeal_id"], "gold": appeal["gold"],
                "hard_case": appeal["hard_case"], **out}
         ok = row["category"] in (appeal["gold"]["category"], appeal["gold"].get("alt_category"))
-        print(f"{mode:5} {appeal['appeal_id']} {'ok ' if ok else 'BAD'} {row['category']} / {appeal['gold']['category']} "
-              f"${row['cost_usd']:.4f} {row['seconds']:.1f} s {row['error']}", flush=True)
+        again = f" (repeated {row['repeats']}x)" if row.get("repeats") else ""
+        print(f"{mode:5} {appeal['appeal_id']}{again} {'ok ' if ok else 'BAD'} {row['category']} / "
+              f"{appeal['gold']['category']} ${row['cost_usd']:.4f} {row['seconds']:.1f} s {row['error']}", flush=True)
         return row
 
     modes = args.modes.split(",")

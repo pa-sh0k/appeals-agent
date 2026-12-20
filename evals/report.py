@@ -108,6 +108,10 @@ def render(meta: dict, rows: list[dict], agreement: str) -> tuple[str, list[str]
         f"{judge_tokens / 1000:.0f} thousand tokens ({_sum(rows, 'judge_tokens_in')} in, "
         f"{_sum(rows, 'judge_tokens_out')} out), ${_sum(rows, 'judge_cost_usd'):.4f}.",
         f"Tool calls: {sum(calls)} in all, median {statistics.median(calls):g} for one run, most {max(calls)}.",
+        f"Provider failures: {sum(bool(r.get('repeats')) for r in rows)} runs were repeated "
+        f"({_sum(rows, 'repeats')} repeats, ${_sum(rows, 'repeat_cost_usd'):.4f} for the runs thrown away); "
+        f"{sum(r.get('caught_by') == 'provider' for r in rows)} runs still had no answer from the provider "
+        "after 2 repeats and count as FAIL.",
         "",
         "## Thresholds",
         "",

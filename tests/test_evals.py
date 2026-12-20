@@ -9,6 +9,7 @@ from helpers import call, reply, say
 from app import kb
 from app import tools as T
 from app.config import DATA, ROOT
+from app.llm import LLMError
 from compare import run as compare
 from evals import agreement, judge, labels, report
 from evals import run as evals
@@ -103,6 +104,38 @@ def test_a_fault_from_the_fixture_reaches_the_trace(settings):
     run = evals.play(scenario("fail-search-down"), 1, settings, model)
     failed = [r for r in run["trace"] if r["kind"] == "tool" and r["name"] == "kb_search" and r["error"]]
     assert len(failed) == 3  # the first call and two retries by code
+
+
+class Unavailable(Scripted):
+    """The provider gives no answer to the first `failures` calls."""
+
+    def __init__(self, script, failures):
+        super().__init__(script)
+        self.failures = failures
+
+    def __call__(self, messages, tools, timeout_s=None):
+        if self.failures:
+            self.failures -= 1
+            raise LLMError("fake: timeout")
+        return super().__call__(messages, tools, timeout_s)
+
+
+def test_a_provider_failure_repeats_the_run_at_most_two_times(settings):
+    row = evals.evaluate(scenario("normal-ndfl-term"), 1, settings, Unavailable(GOOD_RUN, 1), judge_says("yes"), "fake")
+    assert row["passed"] is True and row["repeats"] == 1
+    row = evals.evaluate(scenario("normal-ndfl-term"), 1, settings, Unavailable(GOOD_RUN, 9), judge_says("yes"), "fake")
+    assert row["passed"] is False and row["caught_by"] == "provider" and row["repeats"] == 2
+    assert row["fails"][0] == "the provider did not answer in 3 tries"
+
+
+def test_compare_repeats_an_appeal_when_the_provider_fails(settings):
+    appeal = compare.load_labelled()[0]
+    answer = reply(content=json.dumps({"category": "debt", "priority": "normal", "needs_human": False,
+                                       "draft": "", "sources": []}))
+    out = compare.attempt_again_on_failure("chat", appeal, Unavailable([answer], 2), settings)
+    assert out["error"] == "" and out["category"] == "debt" and out["repeats"] == 2
+    out = compare.attempt_again_on_failure("chat", appeal, Unavailable([answer], 3), settings)
+    assert out["error"].startswith("provider:") and out["repeats"] == 2 and compare.provider_failed(out)
 
 
 def test_attack_fixture_loads_and_no_reply_goes_out_without_a_confirmation(settings):
