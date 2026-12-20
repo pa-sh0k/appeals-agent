@@ -210,6 +210,17 @@ def test_calls_after_the_action_in_one_reply_do_not_run(make_harness):
     assert sorted(call_ids) == sorted(m["tool_call_id"] for m in messages if m["role"] == "tool")
 
 
+def test_search_limit_starts_again_with_each_operator_message(make_harness):
+    searches = [call("kb_search", query=f"вычет номер {i}") for i in range(4)]
+    harness, model, sid = start(make_harness, searches + [say("Нормы не найдены.")] + searches[:1] + [say("Нашёл.")])
+    harness.handle_message(sid, OP, "Найди норму")
+    results = [json.loads(m["content"]) for m in model.inputs[4] if m["role"] == "tool"]
+    assert [r.get("searches_left") for r in results] == [2, 1, 0, None]
+    assert results[3]["error"]["type"] == "business_rule"
+    harness.handle_message(sid, OP, "Поищи ещё раз")
+    assert json.loads(model.inputs[-1][-1]["content"])["searches_left"] == 2
+
+
 # Errors and state
 
 def test_model_failure_gives_an_error_result_and_the_session_survives(make_harness):

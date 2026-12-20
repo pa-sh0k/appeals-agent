@@ -83,6 +83,7 @@ class Harness:
             self._trace(state, run, "confirm", "cancelled", input={"action_id": state["pending"]["action_id"]},
                         output=outcome)
             self._close_pending(state, run, outcome)
+        state["flags"]["searches"] = 0
         state["messages"].append({"role": "user", "content": pii.mask(text), "note": card_note(state)})
         store.save_state(self.db, state)
         return self._loop(state, run)

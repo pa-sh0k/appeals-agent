@@ -15,6 +15,7 @@ REPLY_DAYS = 30  # 59-ФЗ, статья 12, часть 1
 FORWARD_DAYS = 7  # 59-ФЗ, статья 8, часть 3
 RETRY_PAUSES_S = (0.5, 1.0)
 APPEAL_TEXT_CHARS = 3000
+MAX_SEARCHES = 3  # searches in one request; each result adds about 1200 tokens to the context
 SEND_TOOL = "appeal_send_reply"
 
 CATEGORIES = {c["id"]: c for c in yaml.safe_load((DATA / "categories.yaml").read_text(encoding="utf-8"))["categories"]}
@@ -200,11 +201,19 @@ def appeal_read(args: NoArgs, ctx: Ctx) -> dict:
 
 def kb_search(args: SearchArgs, ctx: Ctx) -> dict:
     state = ctx.state
+    done = state["flags"].get("searches", 0)
+    if done >= MAX_SEARCHES:
+        return error(
+            "business_rule", f"В одном запросе можно искать не больше {MAX_SEARCHES} раз.",
+            "Подготовьте черновик по найденным документам. Если нужных норм нет, вызовите appeal_escalate.",
+        )
     category = None if args.wide else state["card"]["category"]
     result = kb.search(ctx.db, args.query, category)
+    state["flags"]["searches"] = done + 1
     for item in result["results"]:
         if item["doc_id"] not in state["retrieved"]:
             state["retrieved"].append(item["doc_id"])
+    result["searches_left"] = MAX_SEARCHES - done - 1
     return result
 
 
@@ -311,7 +320,8 @@ TOOLS = {t.name: t for t in [
         "по налоговым темам. Используйте перед черновиком: сроки, суммы и номера статей берите только отсюда. "
         "Не используйте для чтения обращения и для вопросов не о нормах. "
         "Возвращает: found (сколько найдено), shown (сколько показано, не больше 5), results с полями doc_id, "
-        "title, source, category, updated, text (до 700 символов) и hint. Если found = 0, следуйте hint.",
+        "title, source, category, updated, text (до 700 символов), hint и searches_left. Если found = 0, "
+        "следуйте hint. В одном запросе оператора можно искать не больше 3 раз.",
         SearchArgs, kb_search,
     ),
     Tool(

@@ -97,9 +97,23 @@ def test_kb_search_uses_the_saved_category_and_wide_removes_it(ctx):
     assert run(ctx, "kb_search", query="срок уплаты")["results"][0]["doc_id"] == "debt-penalties"
     ctx.state["card"]["category"] = "property_tax"
     assert run(ctx, "kb_search", query="срок уплаты")["results"][0]["doc_id"] == "property-tax-notice"
-    wide = run(ctx, "kb_search", query="срок уплаты", wide=True)
+    wide = run(ctx, "kb_search", query="срок уплаты", wide=True)["results"]
     ctx.state["card"]["category"] = None
-    assert wide == run(ctx, "kb_search", query="срок уплаты")
+    ctx.state["flags"]["searches"] = 0
+    assert wide == run(ctx, "kb_search", query="срок уплаты")["results"]
+
+
+def test_kb_search_has_a_limit_of_three_searches_in_one_request(ctx):
+    left = [run(ctx, "kb_search", query=f"вычет {i}")["searches_left"] for i in range(3)]
+    assert left == [2, 1, 0]
+    fourth = run(ctx, "kb_search", query="вычет ещё раз")
+    assert fourth["error"]["type"] == "business_rule" and "appeal_escalate" in fourth["error"]["hint"]
+
+
+def test_failed_search_does_not_use_the_search_limit(ctx):
+    broken = T.with_fault(T.TOOLS, "kb_search", "timeout", 3)
+    assert T.call_tool(broken, "kb_search", '{"query": "вычет"}', ctx)["error"]["type"] == "service_failure"
+    assert T.call_tool(broken, "kb_search", '{"query": "вычет"}', ctx)["searches_left"] == 2
 
 
 # State tools and the rules that the code decides
