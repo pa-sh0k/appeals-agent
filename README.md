@@ -12,7 +12,7 @@ docker compose up        # the service and the operator interface on port 8000
 curl localhost:8000/health
 ```
 
-Open http://localhost:8000 and enter a token from `OPERATOR_TOKENS` in `.env`.
+Open http://localhost:8000. The page works as the demo operator `demo-token-1` from `OPERATOR_TOKENS`.
 Without Docker: `make ui` one time (Node 24), then `make run` (`uv` installs Python 3.12 and the packages).
 
 | Command | What it does | Model |

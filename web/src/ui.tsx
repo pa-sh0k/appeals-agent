@@ -57,18 +57,14 @@ export function StatusChip({ value }: { value: SessionStatus }) {
   return <Chip variant="caption" color={STATUS[value].color}>{STATUS[value].label}</Chip>
 }
 
-export function Panel({ title, aside, className, children }: {
+export function Panel({ title, className, children }: {
   title: string
-  aside?: ReactNode
   className?: string
   children: ReactNode
 }) {
   return (
     <section className={cx('flex flex-col gap-3 rounded-3xl border border-border-button-default bg-background-primary-default p-5', className)}>
-      <header className="flex items-center justify-between gap-3">
-        <h2 className="text-headline-medium text-text-primary">{title}</h2>
-        {aside}
-      </header>
+      <h2 className="text-headline-medium text-text-primary">{title}</h2>
       {children}
     </section>
   )

@@ -163,7 +163,7 @@ export function Appeal({ appealId, onBack }: { appealId: string; onBack: () => v
 
         <TabPanel id="work" className="grid items-start gap-5 lg:grid-cols-2">
           <div className="flex flex-col gap-5">
-            <Panel title="Текст обращения" aside={<Chip variant="caption" color="soft">персональные данные скрыты</Chip>}>
+            <Panel title="Текст обращения">
               <p className="text-body-regular whitespace-pre-wrap text-text-primary">{appeal.text}</p>
             </Panel>
 

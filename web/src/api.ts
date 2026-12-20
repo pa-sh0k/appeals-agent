@@ -100,17 +100,15 @@ export class ApiError extends Error {
   }
 }
 
-const TOKEN_KEY = 'operatorToken'
-
-export const getToken = () => localStorage.getItem(TOKEN_KEY) ?? 'demo-token-1'
-export const setToken = (token: string) => localStorage.setItem(TOKEN_KEY, token)
+// The page works as the demo operator: one of OPERATOR_TOKENS in .env.example.
+const TOKEN = 'demo-token-1'
 
 async function request<T>(path: string, body?: unknown): Promise<T> {
   let response: Response
   try {
     response = await fetch(path, {
       method: body === undefined ? 'GET' : 'POST',
-      headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch {
