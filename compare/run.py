@@ -358,7 +358,10 @@ def main() -> None:
     parser.add_argument("--only", help="comma-separated appeal ids")
     parser.add_argument("--merge", action="store_true",
                         help="keep the rows of the last results file that this run does not do again")
+    parser.add_argument("--out", default=str(RESULTS), help="results file")
+    parser.add_argument("--report", default=str(REPORT), help="report file")
     args = parser.parse_args()
+    results_path, report_path = Path(args.out), Path(args.report)
 
     settings = load_settings()
     appeals = load_labelled()
@@ -392,8 +395,8 @@ def main() -> None:
         rows = list(pool.map(job, [(m, a) for m in modes for a in appeals]))
     meta = {"date": datetime.now().isoformat(timespec="seconds"), "model": settings.llm_model,
             "wall_time_s": round(time.monotonic() - started, 1), "ran": len(rows), "kept": 0}
-    if args.merge and RESULTS.exists():
-        lines = RESULTS.read_text(encoding="utf-8").splitlines()
+    if args.merge and results_path.exists():
+        lines = results_path.read_text(encoding="utf-8").splitlines()
         done = {(r["mode"], r["appeal_id"]) for r in rows}
         kept = [r for r in map(json.loads, lines[1:]) if (r["mode"], r["appeal_id"]) not in done]
         meta.update(kept=len(kept), kept_from=json.loads(lines[0])["meta"]["date"])
@@ -402,16 +405,16 @@ def main() -> None:
     modes = [m for m in ("chat", "agent") if any(r["mode"] == m for r in rows)]
     results = {m: [r for r in rows if r["mode"] == m] for m in modes}
     meta["appeals"] = len({r["appeal_id"] for r in rows})
-    with RESULTS.open("w", encoding="utf-8") as f:
+    with results_path.open("w", encoding="utf-8") as f:
         f.write(json.dumps({"meta": meta}, ensure_ascii=False) + "\n")
         for row in rows:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
-    REPORT.write_text(render(results, kb_pairs, kb_ids, meta), encoding="utf-8")
+    report_path.write_text(render(results, kb_pairs, kb_ids, meta), encoding="utf-8")
     for mode, s in ((m, score(results[m], kb_pairs, kb_ids)) for m in modes):
         print(f"{mode}: category {s['category']}/{s['n']}, priority {s['priority']}/{s['n']}, "
               f"no person {s['auto']} (errors {s['auto_errors']}), drafts ok {s['drafts_ok']}/{s['drafts']}, "
               f"${s['cost_total']:.4f}")
-    print(f"report: {REPORT.relative_to(ROOT)}, sample for a person: {SAMPLE.relative_to(ROOT)}", flush=True)
+    print(f"report: {report_path}, sample for a person: {SAMPLE.relative_to(ROOT)}", flush=True)
     # A model call that timed out can leave a worker thread that still waits for the network. Do not wait for it.
     os._exit(0)
 
