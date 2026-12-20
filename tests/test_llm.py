@@ -3,9 +3,11 @@ from types import SimpleNamespace
 
 import openai
 import pytest
+from helpers import TEST_DATA
 
-from app import llm
+from app import llm, store
 from app.config import load_settings
+from app.harness import Harness
 
 GOOD = {"choices": [{"message": {"content": "Готово.", "tool_calls": None}}], "usage": {"prompt_tokens": 5},
         "model": "fallback"}
@@ -64,3 +66,63 @@ def test_slow_reply_is_cut_by_the_whole_call_limit(model):
     started = time.monotonic()
     assert slow_then_good([], [], 30)["model"] == "fallback"
     assert time.monotonic() - started < 0.8
+
+
+TIMEOUT = openai.APITimeoutError(request=SimpleNamespace(headers={}))
+
+
+def single(**overrides):
+    """A model with no fallback provider."""
+    settings = load_settings(llm_base_url="http://primary", llm_api_key="k", llm_model="m",
+                             llm_fallback_base_url="", llm_fallback_model="", **{"model_timeout_s": 10, **overrides})
+    return llm.make_model(settings)
+
+
+def test_timeout_with_no_fallback_tries_the_same_provider_again(model):
+    FakeClient.script = {"http://primary": [TIMEOUT, GOOD]}
+    assert single()([], [], 30)["content"] == "Готово."
+    assert [url for url, _ in FakeClient.calls] == ["http://primary", "http://primary"]
+
+
+def test_two_timeouts_with_no_fallback_give_a_model_error(model):
+    FakeClient.script = {"http://primary": [TIMEOUT, TIMEOUT, GOOD]}
+    with pytest.raises(llm.LLMError, match="m: timeout; attempts: 2"):
+        single()([], [], 30)
+    assert len(FakeClient.calls) == 2
+
+
+def test_second_attempt_gets_only_the_time_left(model):
+    FakeClient.script = {"http://primary": [2.0, GOOD]}
+    assert single(model_timeout_s=1.0)([], [], 1.8)["content"] == "Готово."
+    assert FakeClient.calls[0][1] == 1.0
+    assert 0.5 < FakeClient.calls[1][1] < 0.85
+
+
+def test_no_second_attempt_when_no_time_is_left(model):
+    FakeClient.script = {"http://primary": [1.0, GOOD]}
+    started = time.monotonic()
+    with pytest.raises(llm.LLMError, match="timeout; attempts: 1"):
+        single(model_timeout_s=0.3)([], [], 0.6)
+    assert time.monotonic() - started < 0.5
+    assert len(FakeClient.calls) == 1
+
+
+def test_slow_first_attempt_is_cut_and_the_second_attempt_answers(model):
+    FakeClient.script = {"http://primary": [1.0, GOOD]}
+    started = time.monotonic()
+    assert single(model_timeout_s=0.2)([], [], 30)["content"] == "Готово."
+    assert time.monotonic() - started < 0.8
+
+
+def test_session_stays_usable_when_all_attempts_time_out(model, settings):
+    harness = Harness(settings, model=single(), data_dir=TEST_DATA)
+    sid = harness.create_session("op-1", "T-001")
+    FakeClient.script = {"http://primary": [TIMEOUT, TIMEOUT]}
+    result = harness.handle_message(sid, "op-1", "Обработай обращение")
+    assert result["error"]["code"] == "model_unavailable" and "timeout" not in result["text"]
+    rows = [row for row in store.get_trace(harness.db, sid) if row["kind"] == "model"]
+    assert rows[-1]["error"] == "m: timeout; attempts: 2"
+    state = harness.get_state(sid, "op-1")
+    assert state["status"] == "idle" and not state["pending"]
+    FakeClient.script = {"http://primary": [GOOD]}
+    assert harness.handle_message(sid, "op-1", "Продолжай")["text"] == "Готово."

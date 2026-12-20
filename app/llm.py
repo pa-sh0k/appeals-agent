@@ -47,7 +47,8 @@ def make_model(settings):
         # timeout_s is the time for all attempts. Each attempt has at most settings.model_timeout_s.
         deadline = time.monotonic() + (timeout_s or settings.model_timeout_s)
         error = "no time left for the model call"
-        for client, url, name in clients:
+        attempts = 0
+        for number, (client, url, name) in enumerate(clients, 1):
             # OpenRouter adds the cost in USD to the usage block on request.
             extra = {"usage": {"include": True}} if "openrouter" in url else {}
             for pause in RETRY_PAUSES_S:
@@ -56,6 +57,7 @@ def make_model(settings):
                     break
                 time.sleep(pause)
                 limit = min(left, settings.model_timeout_s)
+                attempts += 1
                 # The HTTP timeout limits each read, not the whole reply. The pool limits the whole call.
                 pool = ThreadPoolExecutor(max_workers=1)
                 try:
@@ -79,7 +81,9 @@ def make_model(settings):
                         break
                 except (APITimeoutError, TimeoutError):
                     error = f"{name}: timeout"
-                    break  # A provider that hangs once will likely hang again: go to the fallback.
+                    if number < len(clients):
+                        break  # A provider that hangs once will likely hang again: go to the fallback.
+                    # No fallback provider is left: try the same provider again if time is left.
                 except APIConnectionError as e:
                     error = f"{name}: {type(e).__name__}"
                 except Exception as e:
@@ -87,6 +91,6 @@ def make_model(settings):
                     error = f"{name}: bad response ({type(e).__name__})"
                 finally:
                     pool.shutdown(wait=False)
-        raise LLMError(error)
+        raise LLMError(f"{error}; attempts: {attempts}")
 
     return model

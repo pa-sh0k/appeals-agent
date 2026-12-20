@@ -150,7 +150,7 @@ The limits are in code. The values come from the environment.
 | Model steps in one request (`MAX_STEPS`) | 8 | The run stops, `needs_human` becomes true |
 | Tokens in one request (`MAX_TOKENS_PER_REQUEST`) | 30000 | The same |
 | Time for one request (`REQUEST_TIMEOUT_S`) | 45 s | The same |
-| Time for one model call (`MODEL_TIMEOUT_S`) | 30 s | After a timeout: the fallback provider. After an HTTP 5xx, a connection error or a reply in a wrong form: one retry, then the fallback provider. Then an error result. All attempts stay inside `REQUEST_TIMEOUT_S`. |
+| Time for one model call (`MODEL_TIMEOUT_S`) | 20 s | After a timeout: the fallback provider. With no fallback provider left: one more attempt on the same provider. After an HTTP 5xx, a connection error or a reply in a wrong form: one retry, then the fallback provider. Then an error result. All attempts stay inside `REQUEST_TIMEOUT_S`. |
 | The same call with the same arguments | 3 times in a row | The third call does not run, the run stops, `needs_human` becomes true |
 | Time for one tool call | 5 s | `service_failure` |
 | Searches in one request | 3 | `business_rule` with a hint: write the draft or call `appeal_escalate` |

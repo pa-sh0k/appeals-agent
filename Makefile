@@ -19,6 +19,29 @@ demo-error:
 trace:
 	uv run python -m app.cli trace
 
+# Homework 2: service, attack, scenarios
+
+.PHONY: run attack scenarios
+
+run:
+	uv run uvicorn --factory app.api:create_app --host 0.0.0.0 --port 8000
+
+attack:
+	uv run python -m scenarios.attack
+
+scenarios:
+	uv run python -m scenarios.run
+
+# Operator interface: build, development server
+
+.PHONY: ui ui-dev
+
+ui:
+	cd web && npm ci && npm run build
+
+ui-dev:
+	cd web && npm install && npm run dev
+
 # Project: quality evaluation, comparison of modes and cost.
 
 .PHONY: evals evals-report search-eval compare labels labels-agreement cost

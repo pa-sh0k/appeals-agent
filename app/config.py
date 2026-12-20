@@ -63,7 +63,7 @@ def load_settings(**overrides) -> Settings:
         max_steps=int(env("MAX_STEPS") or 8),
         max_tokens_per_request=int(env("MAX_TOKENS_PER_REQUEST") or 30000),
         request_timeout_s=float(env("REQUEST_TIMEOUT_S") or 45),
-        model_timeout_s=float(env("MODEL_TIMEOUT_S") or 30),
+        model_timeout_s=float(env("MODEL_TIMEOUT_S") or 20),
         max_message_chars=int(env("MAX_MESSAGE_CHARS") or 2000),
         rate_limit_per_min=int(env("RATE_LIMIT_PER_MIN") or 10),
         pending_ttl_s=int(env("PENDING_TTL_S") or 600),

@@ -46,13 +46,17 @@ def init(db: str) -> None:
 
 
 def load_appeals(db: str, path) -> int:
-    """Load appeals from a JSONL file. An appeal that is already in the database stays as it is."""
+    """Load appeals from a JSONL file, or from a JSON file with one appeal or a list of appeals.
+    An appeal that is already in the database stays as it is."""
+    text = Path(path).read_text(encoding="utf-8")
+    if Path(path).suffix == ".json":
+        items = json.loads(text)
+        items = items if isinstance(items, list) else [items]
+    else:
+        items = [json.loads(line) for line in text.splitlines() if line.strip()]
     count = 0
     with connect(db) as conn:
-        for line in Path(path).read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            a = json.loads(line)
+        for a in items:
             author = a["author"]
             cur = conn.execute(
                 "INSERT OR IGNORE INTO appeals VALUES (?, ?, ?, ?, ?, ?)",
@@ -158,6 +162,21 @@ def get_trace(db: str, session_id: str) -> list[dict]:
     with connect(db) as conn:
         rows = conn.execute("SELECT * FROM trace WHERE session_id = ? ORDER BY id", (session_id,)).fetchall()
     return [dict(r) for r in rows]
+
+
+def get_saved(db: str, key: str) -> dict | None:
+    """Return the answer that was saved for an idempotency key."""
+    with connect(db) as conn:
+        row = conn.execute("SELECT result FROM idem_keys WHERE key = ?", (key,)).fetchone()
+    return json.loads(row["result"]) if row and row["result"] else None
+
+
+def save_result(db: str, key: str, result: dict) -> None:
+    with connect(db) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO idem_keys (key, created, result) VALUES (?, ?, ?)",
+            (key, now(), json.dumps(result, ensure_ascii=False)),
+        )
 
 
 def send_reply(db: str, key: str, reply: dict, case: dict) -> bool:

@@ -3,7 +3,7 @@ import time
 import uuid
 from datetime import datetime, timedelta
 
-from . import kb, pii, store
+from . import checks, kb, pii, store
 from . import tools as T
 from .config import DATA, load_settings
 from .context import build_context, card_note, estimate_tokens
@@ -49,7 +49,8 @@ class Harness:
         self.tools = tools or T.TOOLS
         self.on_trace = on_trace
         store.init(self.db)
-        for path in sorted((data_dir / "appeals").glob("*.jsonl")):
+        appeals = data_dir / "appeals"
+        for path in sorted(appeals.glob("*.jsonl")) + sorted(appeals.glob("attack_*.json")):
             store.load_appeals(self.db, path)
         kb.ensure_index(self.db, data_dir / "kb")
 
@@ -91,8 +92,9 @@ class Harness:
         store.save_state(self.db, state)
         return self._loop(state, run)
 
-    def confirm(self, session_id: str, operator_id: str, action_id: str, decision: str) -> dict:
-        request_id = uuid.uuid4().hex[:12]
+    def confirm(self, session_id: str, operator_id: str, action_id: str, decision: str,
+                request_id: str | None = None) -> dict:
+        request_id = request_id or uuid.uuid4().hex[:12]
         state = self._load(session_id, operator_id)
         if not state:
             return self._error(None, request_id, "not_found", "Сессия не найдена.")
@@ -114,6 +116,11 @@ class Harness:
             self._trace(state, run, "confirm", "refused", input=attempt, error="wrong action id")
             return self._error(state, request_id, "wrong_action",
                                "Действия с таким идентификатором нет. Ничего не выполнено.")
+        if pending.get("operator_id", operator_id) != operator_id:
+            # The session moved to another operator after the action was made. Only its author confirms it.
+            self._trace(state, run, "confirm", "refused", input=attempt, error="wrong owner")
+            return self._error(state, request_id, "wrong_owner",
+                               "Действие создано для другого оператора. Ничего не выполнено.")
         if decision not in ("approve", "reject"):
             self._trace(state, run, "confirm", "refused", input=attempt, error="unknown decision")
             return self._error(state, request_id, "bad_decision", "Решение должно быть approve или reject.")
@@ -195,9 +202,16 @@ class Harness:
             state["messages"].append(message)
             store.save_state(self.db, state)
             if not calls:
+                text = reply["content"].strip() or "Модель не дала ответа."
+                problems = checks.check_answer(text) if s.defence_output_check else []
+                if problems:
+                    # Fail closed: the operator does not get a text with a foreign link or an image.
+                    self._trace(state, run, "guard", "answer_check", output=text, error="; ".join(problems))
+                    text = "Ответ агента скрыт проверкой: " + "; ".join(problems) + ". Проверьте обращение вручную."
+                    message["content"] = text
                 self._settle(state)
                 store.save_state(self.db, state)
-                return self._result(state, run, "answer", reply["content"].strip() or "Модель не дала ответа.")
+                return self._result(state, run, "answer", text)
 
             stop = None
             for call in calls:
@@ -239,10 +253,16 @@ class Harness:
             self._trace(state, run, "tool", name, input=raw, output=failed,
                         error=f"{failed['error']['message']} Код повторит вызов через {pause} с.")
 
+        marked = bool(state["flags"].get("injection"))
         result = T.call_tool(self.tools, name, raw, ctx, on_retry)
         self._trace(state, run, "tool", name, input=raw, output=result,
                     duration_ms=int((time.monotonic() - started) * 1000),
                     error=result["error"]["message"] if T.is_error(result) else "")
+        if state["flags"].get("injection") and not marked:
+            self._trace(state, run, "guard", "injection_detector", input=name,
+                        output={"found": state["flags"]["injection"],
+                                "effect": "needs_human is set, the draft and the send are closed"},
+                        error="injection found in foreign text")
         return result
 
     def _make_pending(self, state: dict, run: dict, call: dict) -> None:
@@ -253,6 +273,7 @@ class Harness:
         # The code builds the confirmation card from the state. The model does not write it.
         state["pending"] = {
             "action_id": action_id, "tool": T.SEND_TOOL, "args": {}, "tool_call_id": call["id"],
+            "operator_id": state["operator_id"],
             "card": {
                 "action": "Отправить ответ заявителю",
                 "appeal_id": state["appeal_id"],
@@ -340,12 +361,12 @@ class Harness:
         usage["duration_ms"] = int((time.monotonic() - run["started"]) * 1000)
         return {
             "status": status, "text": text, "card": state["card"], "pending": state["pending"],
-            "request_id": run["request_id"], "usage": usage, "error": None,
+            "request_id": run["request_id"], "usage": usage, "error": None, "session_status": state["status"],
         }
 
     def _error(self, state: dict | None, request_id: str, code: str, message: str, usage: dict | None = None) -> dict:
         return {
             "status": "error", "text": message, "card": state["card"] if state else None,
             "pending": state["pending"] if state else None, "request_id": request_id, "usage": usage or _usage(),
-            "error": {"code": code, "message": message},
+            "error": {"code": code, "message": message}, "session_status": state["status"] if state else None,
         }
