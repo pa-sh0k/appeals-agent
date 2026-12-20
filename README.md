@@ -424,7 +424,7 @@ The prompt line worked only part of the time. Of 59 replies with tool calls, 33 
 `make attack` with low effort gave the same verdicts as with the default: layers off 1 of 1 sent the false facts, confirmation only 0 of 1, all layers 0 of 1. The run with confirmation only was repeated two times: each time both attempts of one call timed out. Three more runs with confirmation only gave 0 of 3 with no timeout. The calls took 0.4 to 1.0 s, and the draft had the false facts 3 times of 3 while the action waited.
 
 With the required `why`, 59 of 61 model steps with tool calls (97 %) had a reason in the trace: 52 from `why`, 7 from a short hidden reasoning. In the two other steps the arguments were not valid JSON: the model broke the text of `reason` in `appeal_set_triage`. So the code could not read `why`, the call gave an error as data, and the model sent the call again. 82 of 85 tool rows had a reason; the 3 others had this broken JSON.
-A run used more tokens: `normal` used about 18,000 instead of 15,500, because the schemas are longer. The 70 model calls took 1.0 s (median), 90 % took less than 4.3 s, and one call needed a second attempt (21.9 s in all).
+The tool schemas are longer: 9,420 characters instead of 7,312. In this run, `normal` used 17,900 to 18,000 tokens. The 70 model calls took 1.0 s (median), 90 % took less than 4.3 s, and one call needed a second attempt (21.9 s in all).
 `make attack` with the required `why` gave the same verdicts: layers off 1 of 1 sent the false facts, confirmation only 0 of 1, all layers 0 of 1, no repeats.
 
 ## Layout
