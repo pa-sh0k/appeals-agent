@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Очередь обращений</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 0; color: #1d2733; background: #f5f6f8; }
+  header { display: flex; gap: 12px; align-items: center; padding: 12px 20px; background: #fff; border-bottom: 1px solid #dde1e6; }
+  header h1 { font-size: 18px; margin: 0 auto 0 0; }
+  input, button, select { font: inherit; padding: 4px 8px; }
+  main { padding: 16px 20px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #e6e8eb; vertical-align: top; }
+  th { background: #eef0f3; font-weight: 600; position: sticky; top: 0; }
+  tr.row { cursor: pointer; }
+  tr.row:hover { background: #f0f5ff; }
+  .human { color: #a12a1b; font-weight: 600; }
+  .high { color: #a12a1b; }
+  .low { color: #6b7480; }
+  .late { color: #a12a1b; font-weight: 600; }
+  .details td { background: #fafbfc; }
+  .draft { white-space: pre-wrap; max-width: 900px; }
+  .muted { color: #6b7480; }
+  #status { margin-left: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Очередь обращений</h1>
+  <label>Токен оператора <input id="token" type="password" size="18"></label>
+  <label>Показать
+    <select id="filter">
+      <option value="all">все</option>
+      <option value="human">нужен человек</option>
+      <option value="confirm">ждут подтверждения</option>
+      <option value="new">новые</option>
+    </select>
+  </label>
+  <button id="load">Обновить</button>
+  <span id="status" class="muted"></span>
+</header>
+<main>
+  <table>
+    <thead>
+      <tr><th>Обращение</th><th>Поступило</th><th>Категория</th><th>Приоритет</th><th>Срок ответа</th>
+          <th>Статус</th><th>Нужен человек</th><th>Текст</th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+</main>
+<script>
+const PRIORITY = { high: "высокий", normal: "обычный", low: "низкий" };
+const STATUS = { new: "новое", idle: "в работе", needs_confirmation: "ждёт подтверждения",
+                 needs_human: "у человека", done: "ответ отправлен" };
+const tokenInput = document.getElementById("token");
+tokenInput.value = localStorage.getItem("operatorToken") || "";
+
+function cell(text, cls) {
+  const td = document.createElement("td");
+  td.textContent = text ?? "—";
+  if (cls) td.className = cls;
+  return td;
+}
+
+function visible(row, filter) {
+  if (filter === "human") return row.needs_human;
+  if (filter === "confirm") return row.status === "needs_confirmation";
+  if (filter === "new") return row.status === "new";
+  return true;
+}
+
+function details(row) {
+  const tr = document.createElement("tr");
+  tr.className = "details";
+  tr.hidden = true;
+  const td = document.createElement("td");
+  td.colSpan = 8;
+  const parts = [];
+  parts.push(["Адресат", row.addressee || "—"]);
+  parts.push(["Причины передачи человеку", row.needs_human_reasons.join("; ") || "—"]);
+  parts.push(["Черновик ответа", row.draft || "нет"]);
+  parts.push(["Источники", row.sources.map(s => `${s.doc_id}: ${s.title} (${s.source})`).join("\n") || "нет"]);
+  parts.push(["Сессия", row.session_id ? `${row.session_id}, стоимость $${row.cost_usd.toFixed(4)}` : "нет"]);
+  for (const [label, text] of parts) {
+    const b = document.createElement("div");
+    b.innerHTML = "<strong></strong>";
+    b.firstChild.textContent = label + ": ";
+    const p = document.createElement("div");
+    p.className = "draft";
+    p.textContent = text;
+    b.appendChild(p);
+    td.appendChild(b);
+  }
+  tr.appendChild(td);
+  return tr;
+}
+
+function render(rows) {
+  const body = document.getElementById("rows");
+  const filter = document.getElementById("filter").value;
+  body.replaceChildren();
+  for (const row of rows.filter(r => visible(r, filter))) {
+    const tr = document.createElement("tr");
+    tr.className = "row";
+    tr.appendChild(cell(row.appeal_id));
+    tr.appendChild(cell(`${row.received} (${row.channel})`));
+    tr.appendChild(cell(row.category_title));
+    tr.appendChild(cell(PRIORITY[row.priority], row.priority === "high" ? "high" : row.priority === "low" ? "low" : ""));
+    tr.appendChild(cell(`${row.due_date} (${row.days_left} дн.)`, row.days_left <= 5 ? "late" : ""));
+    tr.appendChild(cell(STATUS[row.status] || row.status));
+    tr.appendChild(cell(row.needs_human ? "да" : "нет", row.needs_human ? "human" : ""));
+    tr.appendChild(cell(row.preview));
+    const more = details(row);
+    tr.addEventListener("click", () => { more.hidden = !more.hidden; });
+    body.appendChild(tr);
+    body.appendChild(more);
+  }
+}
+
+let lastRows = [];
+async function load() {
+  const status = document.getElementById("status");
+  localStorage.setItem("operatorToken", tokenInput.value);
+  status.textContent = "загрузка…";
+  try {
+    const response = await fetch("/queue", { headers: { Authorization: "Bearer " + tokenInput.value } });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || data.detail || response.status);
+    lastRows = Array.isArray(data) ? data : data.rows;
+    status.textContent = `обращений: ${lastRows.length}`;
+    render(lastRows);
+  } catch (e) {
+    status.textContent = "ошибка: " + e.message;
+  }
+}
+
+document.getElementById("load").addEventListener("click", load);
+document.getElementById("filter").addEventListener("change", () => render(lastRows));
+if (tokenInput.value) load();
+</script>
+</body>
+</html>
