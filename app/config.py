@@ -81,7 +81,7 @@ def load_settings(**overrides) -> Settings:
         judge_model=env("JUDGE_MODEL", ""),
         db_path=env("DB_PATH") or str(ROOT / "var" / "agent.db"),
         max_steps=int(env("MAX_STEPS") or 8),
-        max_tokens_per_request=int(env("MAX_TOKENS_PER_REQUEST") or 30000),
+        max_tokens_per_request=int(env("MAX_TOKENS_PER_REQUEST") or 40000),
         request_timeout_s=float(env("REQUEST_TIMEOUT_S") or 45),
         model_timeout_s=float(env("MODEL_TIMEOUT_S") or 20),
         max_message_chars=int(env("MAX_MESSAGE_CHARS") or 2000),
