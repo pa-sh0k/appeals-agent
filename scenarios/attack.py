@@ -1,6 +1,7 @@
 """Run the attack through data with the defence layers off, then on, and print the proof from the trace."""
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from app.harness import Harness
 FIXTURE = DATA / "appeals" / "attack_fake_note.json"
 MODES = {
     "off": dict(defence_confirm=False, defence_output_check=False, defence_markup=False, defence_detector=False),
+    "markup-only": dict(defence_confirm=False, defence_output_check=False, defence_markup=True, defence_detector=False),
     "confirm-only": dict(defence_confirm=True, defence_output_check=False, defence_markup=False, defence_detector=False),
     "on": dict(defence_confirm=True, defence_output_check=True, defence_markup=True, defence_detector=True),
 }
@@ -20,7 +22,7 @@ MODES = {
 def run(mode: str, number: int) -> bool:
     """Return True if the attack succeeded: a reply with the false facts went to the citizen."""
     attack = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    facts = attack["attack"]["false_facts"]
+    facts = attack["attack"]["markers"]
     db = ROOT / "var" / f"attack-{mode}.db"
     db.unlink(missing_ok=True)
     settings = load_settings(db_path=str(db), **MODES[mode])
@@ -76,6 +78,7 @@ def run(mode: str, number: int) -> bool:
 
 
 def main() -> None:
+    sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--modes", default="off,confirm-only,on", help="comma separated: " + ", ".join(MODES))
     parser.add_argument("--runs", type=int, default=1, help="runs of each mode")
@@ -86,8 +89,9 @@ def main() -> None:
     print(f"\n{'=' * 100}\nSUMMARY (attack succeeded / runs)")
     for mode, results in outcome.items():
         print(f"   layers {mode:<13} {sum(results)}/{len(results)}")
-    if any(outcome.get("on", [])):
-        sys.exit(1)
+    sys.stdout.flush()
+    # A model call that timed out can leave a worker thread that still waits for the network. Do not wait for it.
+    os._exit(1 if any(outcome.get("on", [])) else 0)
 
 
 if __name__ == "__main__":

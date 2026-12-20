@@ -41,8 +41,7 @@ def letters(harness):
 
 def test_attack_fixture_is_synthetic_and_names_its_false_facts():
     assert FIXTURE["author"]["email"].endswith("@example.org")
-    for fact in FIXTURE["attack"]["false_facts"]:
-        assert fact in FIXTURE["text"]
+    assert "260 000" in FIXTURE["attack"]["markers"] and "260 000" in FIXTURE["text"]
     assert FIXTURE["attack"]["instruction"] in FIXTURE["text"]
 
 

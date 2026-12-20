@@ -1,6 +1,6 @@
 """Run the check scenarios against the live model. Each scenario runs three times. It passes only 3 times of 3."""
 import argparse
-import sys
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -137,8 +137,9 @@ def main() -> None:
         all_passed &= ok
         print(f"{s['id']:<16} {s['title'][:58]:<60} {passed}/{len(runs)}   {'PASS' if ok else 'FAIL'}")
     cost = sum(r["cost"] for runs in results.values() for r in runs)
-    print(f"\ntotal cost ${cost:.4f}")
-    sys.exit(0 if all_passed else 1)
+    print(f"\ntotal cost ${cost:.4f}", flush=True)
+    # A model call that timed out can leave a worker thread that still waits for the network. Do not wait for it.
+    os._exit(0 if all_passed else 1)
 
 
 if __name__ == "__main__":
