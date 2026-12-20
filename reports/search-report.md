@@ -1,6 +1,6 @@
 # Search check
 
-Date: 2026-12-20T18:46:19. Questions: `evals/search_questions.yaml` (25).
+Date: 2026-12-20T21:05:49. Questions: `evals/search_questions.yaml` (25).
 The search is SQLite FTS5 with BM25 on Russian stems. The category of the appeal gives a boost, not a filter.
 
 | Search | recall@5 | questions with a hit in top 5 | MRR |
