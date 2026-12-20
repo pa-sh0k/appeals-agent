@@ -12,7 +12,8 @@ def reply(content="", calls=(), tokens_in=100, tokens_out=20):
     return {
         "content": content,
         "tool_calls": [
-            {"id": f"call-{i}-{name}", "name": name, "arguments": json.dumps(args, ensure_ascii=False)}
+            {"id": f"call-{i}-{name}", "name": name,
+             "arguments": json.dumps({"why": f"Тест: {name}.", **args}, ensure_ascii=False)}
             for i, (name, args) in enumerate(calls)
         ],
         "reasoning": "test reasoning", "tokens_in": tokens_in, "tokens_out": tokens_out,
