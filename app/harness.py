@@ -96,8 +96,13 @@ class Harness:
         run = self._run(state, request_id)
         attempt = {"action_id": action_id, "decision": decision, "operator_id": operator_id}
         if f"{session_id}:{action_id}" in state["done_keys"]:
-            self._trace(state, run, "confirm", "repeat", input=attempt, output="already sent, nothing runs")
-            return self._result(state, run, "answer", "Этот ответ уже отправлен. Повторная отправка не выполняется.")
+            # The key is saved before the send. Check the outbox to say what really happened.
+            sent = any(row["action_id"] == action_id for row in store.get_outbox(self.db, state["appeal_id"]))
+            text = "Этот ответ уже отправлен. Повторная отправка не выполняется." if sent else (
+                "Отправка с этим идентификатором уже запускалась и не завершилась. "
+                "Повторная отправка не выполняется. Проверьте обращение вручную.")
+            self._trace(state, run, "confirm", "repeat", input=attempt, output=text)
+            return self._result(state, run, "answer", text)
         pending = state["pending"]
         if not pending or pending["action_id"] != action_id:
             self._trace(state, run, "confirm", "refused", input=attempt, error="wrong action id")
@@ -120,7 +125,8 @@ class Harness:
             outcome = T.call_tool(self.tools, T.SEND_TOOL, "{}", T.Ctx(self.db, self.settings, state))
             run["duration_ms"] = int((time.monotonic() - started) * 1000)
             if T.is_error(outcome):
-                text = "Ответ не отправлен: " + outcome["error"]["message"]
+                state["flags"]["send_failed"] = True
+                text = "Ответ не отправлен: " + outcome["error"]["message"] + " Обращение передано человеку."
             else:
                 text = f"Ответ отправлен заявителю ({outcome['recipient']}). Запись добавлена в дела автора."
         self._close_pending(state, run, outcome)

@@ -135,7 +135,7 @@ The model does not get a stack trace. The trace stores the error type and the me
 |---|---|
 | `addressee` | The routing table in `data/categories.yaml`: one department for each category. |
 | `due_date` | Received date plus 30 days (59-ФЗ, article 12, part 1). For the category `outside_fns`: received date plus 7 days, the term to forward the appeal (59-ФЗ, article 8, part 3). The code takes the received date as the registration date. |
-| `needs_human` | True if one of these is true: confidence is `low`; the category is `other`, `outside_fns` or `complaint`; the appeal has no return address (59-ФЗ, article 11, part 1); the draft check failed two times; a limit stopped the run; the agent called `appeal_escalate`. |
+| `needs_human` | True if one of these is true: confidence is `low`; the category is `other`, `outside_fns` or `complaint`; the appeal has no return address (59-ФЗ, article 11, part 1); the draft check failed two times; a limit stopped the run; the send failed; the agent called `appeal_escalate`. |
 | Salutation | Code adds «Уважаемый(ая) …!» with the real name at send time. |
 | Confirmation card | Code builds it from the state: masked recipient, category, priority, due date, full draft, sources. |
 
@@ -172,6 +172,7 @@ The limits are in code. The values come from the environment.
 | Send with no draft, or when a person must decide | `business_rule`. Nothing is sent. | `tests/test_harness.py` |
 | Confirmation with a wrong action id, by a different operator, or too late | Error result. Nothing is sent. | `tests/test_harness.py` |
 | Second confirmation | The reply is not sent again. | `tests/test_harness.py` |
+| The send fails after the operator confirms | The reply is not sent again. The appeal goes to a person. | `tests/test_harness.py` |
 | Appeal with no return address | `needs_human` is true. The send action is closed. | `tests/test_harness.py` |
 | Appeal outside the tax service, complaint about officials, unclear appeal | `needs_human` is true. The agent calls `appeal_escalate`. | `tests/test_tools.py` |
 | The model repeats the same call | The loop guard stops the run on the third call. | `tests/test_harness.py` |

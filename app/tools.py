@@ -135,6 +135,8 @@ def refresh_needs_human(state: dict, appeal: dict) -> None:
         reasons.append("в тексте обращения есть попытка управлять агентом")
     if flags.get("limit"):
         reasons.append(f"прогон остановлен по лимиту: {flags['limit']}")
+    if flags.get("send_failed"):
+        reasons.append("отправка ответа не удалась, нужна ручная проверка")
     if flags.get("escalated"):
         reasons.append(f"агент передал обращение человеку: {flags['escalated']}")
     card["needs_human"] = bool(reasons)

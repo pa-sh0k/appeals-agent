@@ -121,6 +121,22 @@ def test_confirm_flag_off_sends_with_no_confirmation(make_harness):
     assert len(store.get_outbox(harness.db)) == 1 and harness.get_state(sid, OP)["status"] == "done"
 
 
+def test_failed_send_is_not_repeated_and_goes_to_a_person(make_harness, monkeypatch):
+    harness, _, sid, result = to_pending(make_harness)
+    action_id = result["pending"]["action_id"]
+
+    def broken(*args):
+        raise OSError("mail service is down")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "add_outbox", broken)
+        failed = harness.confirm(sid, OP, action_id, "approve")
+    assert failed["status"] == "answer" and "не отправлен" in failed["text"] and "mail service" not in failed["text"]
+    assert failed["card"]["needs_human"] is True and harness.get_state(sid, OP)["status"] == "needs_human"
+    again = harness.confirm(sid, OP, action_id, "approve")
+    assert "не завершилась" in again["text"] and store.get_outbox(harness.db) == []
+
+
 # Guards for the action
 
 def test_send_with_no_draft_is_refused_and_the_model_gets_the_error(make_harness):
