@@ -1,0 +1,72 @@
+import time
+
+from openai import APIConnectionError, APIStatusError, OpenAI
+
+RETRY_PAUSES_S = (0, 1)
+
+
+class LLMError(Exception):
+    pass
+
+
+def _reply(data: dict, model: str) -> dict:
+    message = data["choices"][0]["message"]
+    usage = data.get("usage") or {}
+    calls = message.get("tool_calls") or []
+    return {
+        "content": message.get("content") or "",
+        "tool_calls": [
+            {"id": c["id"], "name": c["function"]["name"], "arguments": c["function"]["arguments"] or "{}"}
+            for c in calls
+        ],
+        "reasoning": message.get("reasoning") or message.get("reasoning_content") or "",
+        "tokens_in": usage.get("prompt_tokens") or 0,
+        "tokens_out": usage.get("completion_tokens") or 0,
+        "cost_usd": float(usage.get("cost") or 0),
+        "model": data.get("model") or model,
+    }
+
+
+def make_model(settings):
+    """Return model(messages, tools, timeout_s) -> reply dict. It raises LLMError when all providers fail."""
+    providers = [(settings.llm_base_url, settings.llm_api_key, settings.llm_model)]
+    if settings.llm_fallback_base_url and settings.llm_fallback_model:
+        providers.append(
+            (settings.llm_fallback_base_url, settings.llm_fallback_api_key, settings.llm_fallback_model)
+        )
+    clients = [(OpenAI(base_url=url, api_key=key or "none", max_retries=0), url, name) for url, key, name in providers]
+
+    def model(messages, tools, timeout_s=None):
+        deadline = time.monotonic() + (timeout_s or settings.model_timeout_s)
+        error = "no time left for the model call"
+        for client, url, name in clients:
+            # OpenRouter adds the cost in USD to the usage block on request.
+            extra = {"usage": {"include": True}} if "openrouter" in url else {}
+            for pause in RETRY_PAUSES_S:
+                left = deadline - time.monotonic() - pause
+                if left <= 0.5:
+                    break
+                time.sleep(pause)
+                try:
+                    response = client.chat.completions.create(
+                        model=name,
+                        messages=messages,
+                        tools=tools or None,
+                        temperature=0,
+                        timeout=min(left, settings.model_timeout_s),
+                        extra_body=extra or None,
+                    )
+                    data = response.model_dump()
+                    if not data.get("choices"):
+                        error = f"{name}: empty response"
+                        continue
+                    return _reply(data, name)
+                except APIStatusError as e:
+                    error = f"{name}: HTTP {e.status_code}"
+                    if e.status_code not in (408, 409, 429) and e.status_code < 500:
+                        break
+                except APIConnectionError as e:
+                    error = f"{name}: {type(e).__name__}"
+        raise LLMError(error)
+
+    return model
