@@ -1,7 +1,10 @@
 import json
 from pathlib import Path
 
+from app import tools as T
+
 TEST_DATA = Path(__file__).parent / "data"
+OP = "op-1"
 DRAFT = (
     "По вопросу о сроке проверки сообщаем: налоговый орган проводит камеральную проверку декларации 3-НДФЛ. "
     "После окончания проверки налог возвращается на счёт гражданина."
@@ -30,8 +33,7 @@ def say(text):
 
 
 class FakeModel:
-    """A scripted model. Each item is a reply or a function that gets the messages and returns a reply."""
-
+    # Each item of the script is a reply, or a function that gets the messages and gives a reply.
     def __init__(self, script):
         self.script = list(script)
         self.inputs = []
@@ -49,3 +51,17 @@ NORMAL_SCRIPT = [
     call("appeal_save_draft", text=DRAFT, source_ids=["ndfl-desk-audit"]),
     call("appeal_send_reply"),
 ]
+
+
+def run(ctx, name, **args):
+    return T.call_tool(T.TOOLS, name, json.dumps({"why": "Тест.", **args}, ensure_ascii=False), ctx)
+
+
+def start(make_harness, script, appeal="T-001", **overrides):
+    harness, model = make_harness(script, **overrides)
+    return harness, model, harness.create_session(OP, appeal)
+
+
+def to_pending(make_harness, **overrides):
+    harness, model, sid = start(make_harness, NORMAL_SCRIPT, **overrides)
+    return harness, model, sid, harness.handle_message(sid, OP, "Обработай обращение")

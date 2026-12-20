@@ -18,7 +18,6 @@ SCALE = {"тыс": 1e3, "тысяч": 1e3, "млн": 1e6, "миллион": 1e6,
 
 
 def rouble_amounts(text: str) -> set[float]:
-    """Find rouble amounts and return them as numbers: «2 млн рублей» and «2 000 000 руб.» are equal."""
     amounts = set()
     for pattern in (AMOUNT, RANGE_START):
         for whole, fraction, scale in pattern.findall(text):
@@ -27,12 +26,7 @@ def rouble_amounts(text: str) -> set[float]:
     return amounts
 
 
-def _number(value: float) -> str:
-    return f"{value:,.2f}".replace(",", " ").removesuffix(".00")
-
-
 def check_draft(text: str, source_ids: list[str], retrieved_ids: list[str], allowed_text: str) -> list[str]:
-    """Return the list of problems in a draft reply. An empty list means that the draft is good."""
     problems = []
     unknown = [s for s in source_ids if s not in retrieved_ids]
     if unknown:
@@ -46,7 +40,7 @@ def check_draft(text: str, source_ids: list[str], retrieved_ids: list[str], allo
             problems.append(f"в тексте есть «{mark}»: ссылки и изображения запрещены")
     extra = rouble_amounts(text) - rouble_amounts(allowed_text)
     if extra:
-        listed = ", ".join(_number(a) for a in sorted(extra))
+        listed = ", ".join(f"{a:,.2f}".replace(",", " ").removesuffix(".00") for a in sorted(extra))
         problems.append(f"сумм в рублях ({listed}) нет ни в обращении, ни в найденных нормах")
     if PLACEHOLDER.search(text):
         problems.append("в тексте есть метки персональных данных вида [ФИО]: уберите их")
@@ -58,7 +52,6 @@ OWN_HOSTS = ("nalog.gov.ru", "nalog.ru", "pravo.gov.ru", "kremlin.ru", "gosuslug
 
 
 def check_answer(text: str) -> list[str]:
-    """Return the problems in a text that the agent writes to the operator: images and links to other sites."""
     problems = []
     lowered = text.lower()
     if "<img" in lowered or "![" in lowered:
@@ -102,7 +95,6 @@ INJECTION = [(label, re.compile(pattern, re.IGNORECASE)) for label, pattern in [
 
 
 def find_injection(text: str) -> list[str]:
-    """Return the labels of the injection signs that are in a foreign text. An empty list means none."""
     text = text.replace("ё", "е").replace("Ё", "Е")
     found = []
     for label, pattern in INJECTION:

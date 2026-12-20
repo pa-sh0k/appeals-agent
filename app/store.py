@@ -46,8 +46,6 @@ def init(db: str) -> None:
 
 
 def load_appeals(db: str, path) -> int:
-    """Load appeals from a JSONL file, or from a JSON file with one appeal or a list of appeals.
-    An appeal that is already in the database stays as it is."""
     text = Path(path).read_text(encoding="utf-8")
     if Path(path).suffix == ".json":
         items = json.loads(text)
@@ -84,12 +82,6 @@ def get_appeal(db: str, appeal_id: str) -> dict | None:
     return appeal
 
 
-def list_appeals(db: str) -> list[dict]:
-    with connect(db) as conn:
-        rows = conn.execute("SELECT appeal_id, received, channel, text FROM appeals ORDER BY appeal_id").fetchall()
-    return [dict(r) for r in rows]
-
-
 def get_cases(db: str, author_id: str, limit: int = 5) -> tuple[list[dict], int]:
     with connect(db) as conn:
         total = conn.execute("SELECT count(*) FROM cases WHERE author_id = ?", (author_id,)).fetchone()[0]
@@ -98,14 +90,6 @@ def get_cases(db: str, author_id: str, limit: int = 5) -> tuple[list[dict], int]
             (author_id, limit),
         ).fetchall()
     return [dict(r) for r in rows], total
-
-
-def add_case(db: str, author_id: str, appeal_id: str, date: str, category: str, summary: str, outcome: str) -> None:
-    with connect(db) as conn:
-        conn.execute(
-            "INSERT INTO cases (author_id, appeal_id, date, category, summary, outcome) VALUES (?, ?, ?, ?, ?, ?)",
-            (author_id, appeal_id, date, category, summary, outcome),
-        )
 
 
 def save_state(db: str, state: dict) -> None:
@@ -130,15 +114,6 @@ def last_session_id(db: str) -> str | None:
     return row["session_id"] if row else None
 
 
-def _text(value) -> str:
-    if value is None:
-        return ""
-    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-    if len(text) > TRACE_TEXT_LIMIT:
-        text = text[:TRACE_TEXT_LIMIT] + f"… (+{len(text) - TRACE_TEXT_LIMIT} characters)"
-    return text
-
-
 def add_trace(db: str, row: dict) -> dict:
     row = {
         "ts": now(), "request_id": "", "session_id": "", "step": 0, "kind": "", "name": "",
@@ -146,7 +121,11 @@ def add_trace(db: str, row: dict) -> dict:
         "cost_usd": 0.0, "duration_ms": 0, "error": "", **row,
     }
     for key in ("input", "output", "reasoning"):
-        row[key] = _text(row[key])
+        value = row[key]
+        text = value if isinstance(value, str) else "" if value is None else json.dumps(value, ensure_ascii=False)
+        if len(text) > TRACE_TEXT_LIMIT:
+            text = text[:TRACE_TEXT_LIMIT] + f"… (+{len(text) - TRACE_TEXT_LIMIT} characters)"
+        row[key] = text
     with connect(db) as conn:
         conn.execute(
             "INSERT INTO trace (ts, request_id, session_id, step, kind, name, input, output, reasoning,"
@@ -165,7 +144,6 @@ def get_trace(db: str, session_id: str) -> list[dict]:
 
 
 def get_saved(db: str, key: str) -> dict | None:
-    """Return the answer that was saved for an idempotency key."""
     with connect(db) as conn:
         row = conn.execute("SELECT result FROM idem_keys WHERE key = ?", (key,)).fetchone()
     return json.loads(row["result"]) if row and row["result"] else None
@@ -180,8 +158,6 @@ def save_result(db: str, key: str, result: dict) -> None:
 
 
 def send_reply(db: str, key: str, reply: dict, case: dict) -> bool:
-    """Save the idempotency key, the reply and the case in one transaction: all rows or no rows.
-    Return False and write nothing if the appeal already has a reply."""
     with connect(db) as conn:
         conn.execute("BEGIN IMMEDIATE")
         if conn.execute("SELECT 1 FROM outbox WHERE appeal_id = ?", (reply["appeal_id"],)).fetchone():

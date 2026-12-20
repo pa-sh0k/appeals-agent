@@ -11,12 +11,11 @@ class LLMError(Exception):
 
 
 def _clean(text) -> str:
-    """Text that SQLite and JSON can store: no lone surrogates."""
+    # SQLite and JSON cannot store lone surrogates.
     return str(text or "").encode("utf-8", "replace").decode("utf-8")
 
 
 def _reply(data: dict, model: str) -> dict:
-    """Read the reply of the chat completions API. A reply in a wrong form raises an exception."""
     message = data["choices"][0]["message"]
     usage = data.get("usage") or {}
     calls = message.get("tool_calls") or []
@@ -35,7 +34,6 @@ def _reply(data: dict, model: str) -> dict:
 
 
 def make_model(settings):
-    """Return model(messages, tools, timeout_s) -> reply dict. It raises LLMError when all providers fail."""
     providers = [(settings.llm_base_url, settings.llm_api_key, settings.llm_model, settings.llm_extra_body)]
     if settings.llm_fallback_base_url and settings.llm_fallback_model:
         providers.append((settings.llm_fallback_base_url, settings.llm_fallback_api_key, settings.llm_fallback_model,
@@ -49,7 +47,7 @@ def make_model(settings):
         error = "no time left for the model call"
         attempts = 0
         for number, (client, url, name, body) in enumerate(clients, 1):
-            # LLM_EXTRA_BODY goes into the request body. OpenRouter adds the cost in USD to the usage block on request.
+            # OpenRouter adds the cost in USD to the usage block on request.
             extra = {**body, **({"usage": {"include": True}} if "openrouter" in url else {})}
             for pause in RETRY_PAUSES_S:
                 left = deadline - time.monotonic() - pause

@@ -41,7 +41,6 @@ def _front_matter(raw: str) -> tuple[dict, str]:
 
 
 def _split(paragraph: str) -> list[str]:
-    """Cut a long paragraph at the end of a sentence or a clause, so each piece fits in one chunk."""
     pieces = []
     while len(paragraph) > CHUNK_CHARS:
         cut = max(paragraph.rfind(". ", 0, CHUNK_CHARS), paragraph.rfind("; ", 0, CHUNK_CHARS))
@@ -57,7 +56,6 @@ def _split(paragraph: str) -> list[str]:
 
 
 def _pack(paragraphs: list[str]) -> list[str]:
-    """Join paragraphs into chunks of up to CHUNK_CHARS characters."""
     chunks, current = [], ""
     for p in [piece for paragraph in paragraphs for piece in _split(paragraph)]:
         if current and len(current) + len(p) + 1 > CHUNK_CHARS:
@@ -84,7 +82,6 @@ def _law_chunks(meta: dict, body: str) -> list[dict]:
 
 
 def load_chunks(kb_dir) -> list[dict]:
-    """Read the laws (one chunk per article fragment) and the notes (one chunk per note)."""
     kb_dir = Path(kb_dir)
     chunks = []
     for path in sorted(kb_dir.glob("*.md")):
@@ -100,7 +97,6 @@ def load_chunks(kb_dir) -> list[dict]:
 
 
 def ensure_index(db: str, kb_dir) -> int:
-    """Build the search index if the KB files changed. Return the number of chunks."""
     files = sorted(Path(kb_dir).rglob("*.md"))
     digest = hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()
     with connect(db) as conn:
@@ -124,7 +120,6 @@ def ensure_index(db: str, kb_dir) -> int:
 
 
 def search(db: str, query: str, category: str | None = None) -> dict:
-    """Full-text search on stems. Chunks with the given category tag or the tag `general` get a boost."""
     terms = list(dict.fromkeys(stems(query)))
     rows = []
     if terms:
@@ -145,17 +140,13 @@ def search(db: str, query: str, category: str | None = None) -> dict:
     top = sorted(rows, key=score, reverse=True)[:SHOWN]
     results = [
         {"doc_id": r["doc_id"], "title": r["title"], "source": r["source"], "category": r["category"],
-         "updated": r["updated"], "text": _cut(r["text"])}
+         "updated": r["updated"], "text": r["text"] if len(r["text"]) <= CHUNK_CHARS else r["text"][:CHUNK_CHARS - 1] + "…"}
         for r in top
     ]
     hint = ""
     if len(rows) > len(results):
         hint = f"Показано {len(results)} из {len(rows)}. Если нужной нормы нет, уточните запрос."
     return {"found": len(rows), "shown": len(results), "results": results, "hint": hint}
-
-
-def _cut(text: str) -> str:
-    return text if len(text) <= CHUNK_CHARS else text[: CHUNK_CHARS - 1] + "…"
 
 
 def get_chunks(db: str, doc_ids: list[str]) -> list[dict]:

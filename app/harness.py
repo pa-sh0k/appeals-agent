@@ -28,7 +28,7 @@ def _usage() -> dict:
 
 
 def _same(raw: str) -> str:
-    """Arguments in one form, so the loop guard can compare two calls. The reason why is not a part of the call."""
+    # The loop guard compares calls with no "why": the same call with new words is still the same call.
     try:
         args = json.loads(raw or "{}")
     except ValueError:
@@ -39,7 +39,6 @@ def _same(raw: str) -> str:
 
 
 def _why(raw: str) -> str:
-    """The reason that the model gave for a tool call, or an empty string."""
     try:
         args = json.loads(raw or "{}")
     except ValueError:
@@ -53,8 +52,6 @@ def _tool_message(call_id: str, name: str, result: dict) -> dict:
 
 
 class Harness:
-    """The agent loop with limits, guards, the pending action and the confirmation. It knows nothing about HTTP."""
-
     def __init__(self, settings=None, model=None, tools=None, on_trace=None, data_dir=DATA):
         self.settings = settings or load_settings()
         self.db = self.settings.db_path
@@ -66,8 +63,6 @@ class Harness:
         for path in sorted(appeals.glob("*.jsonl")) + sorted(appeals.glob("attack_*.json")):
             store.load_appeals(self.db, path)
         kb.ensure_index(self.db, data_dir / "kb")
-
-    # Public interface
 
     def create_session(self, operator_id: str, appeal_id: str) -> str:
         if not store.get_appeal(self.db, appeal_id):
@@ -97,7 +92,7 @@ class Harness:
             outcome = {"sent": False, "reason": "оператор написал новое сообщение, отправка отменена"}
             self._trace(state, run, "confirm", "cancelled", input={"action_id": state["pending"]["action_id"]},
                         output=outcome)
-            self._close_pending(state, run, outcome)
+            self._close_pending(state, outcome)
         self._close_open_calls(state, run)
         state["flags"]["searches"] = 0
         state["messages"].append({"role": "user", "content": pii.mask(text, run["author_name"]),
@@ -120,7 +115,7 @@ class Harness:
                 # The send finished, but a crash came before the state was saved. Repair the state.
                 state["status"] = "done"
                 state["done_keys"].append(pending["idem_key"])
-                self._close_pending(state, run, {"sent": True})
+                self._close_pending(state, {"sent": True})
                 store.save_state(self.db, state)
             text = "Этот ответ уже отправлен. Повторная отправка не выполняется."
             self._trace(state, run, "confirm", "repeat", input=attempt, output=text)
@@ -138,7 +133,7 @@ class Harness:
             self._trace(state, run, "confirm", "refused", input=attempt, error="unknown decision")
             return self._error(state, request_id, "bad_decision", "Решение должно быть approve или reject.")
         if datetime.fromisoformat(pending["expires"]) <= datetime.now():
-            self._close_pending(state, run, {"sent": False, "reason": "срок подтверждения истёк"})
+            self._close_pending(state, {"sent": False, "reason": "срок подтверждения истёк"})
             self._trace(state, run, "confirm", "expired", input=attempt, error="expired")
             store.save_state(self.db, state)
             return self._error(state, request_id, "expired",
@@ -158,15 +153,13 @@ class Harness:
                 text = "Ответ не отправлен: " + outcome["error"]["message"] + " Обращение передано человеку."
             else:
                 text = f"Ответ отправлен заявителю ({outcome['recipient']}). Запись добавлена в дела автора."
-        self._close_pending(state, run, outcome)
+        self._close_pending(state, outcome)
         self._trace(state, run, "confirm", decision, input=attempt, output=outcome,
                     duration_ms=run.get("duration_ms", 0),
                     error=outcome["error"]["message"] if T.is_error(outcome) else "")
         state["messages"].append({"role": "assistant", "content": text})
         store.save_state(self.db, state)
         return self._result(state, run, "answer", text)
-
-    # The loop
 
     def _loop(self, state: dict, run: dict) -> dict:
         s = self.settings
@@ -188,7 +181,6 @@ class Harness:
             context_info = {"messages": len(messages), "estimated_tokens": estimate_tokens(messages)}
             started = time.monotonic()
             try:
-                # The model client splits the time left between its attempts and the fallback provider.
                 reply = self.model(messages, schemas, s.request_timeout_s - elapsed)
             except LLMError as e:
                 self._trace(state, run, "model", s.llm_model, input=context_info, error=str(e),
@@ -201,8 +193,7 @@ class Harness:
                 state[key] += reply[key]
                 usage[key] += reply[key]
             calls = reply["tool_calls"]
-            # With no hidden reasoning, the text that comes with the tool calls is the reason. With no text, the why
-            # arguments of the calls are the reason.
+            # The reason for a step: the hidden reasoning, else the text with the calls, else their "why".
             whys = [f"{c['name']}: {_why(c['arguments'])}" for c in calls if _why(c["arguments"])]
             reasoning = reply["reasoning"] or (reply["content"].strip() if calls else "") or "\n".join(whys)
             self._trace(
@@ -223,7 +214,7 @@ class Harness:
                 text = reply["content"].strip() or "Модель не дала ответа."
                 problems = checks.check_answer(text) if s.defence_output_check else []
                 if problems:
-                    # Fail closed: the operator does not get a text with a foreign link or an image.
+                    # Fail closed: the operator does not get a foreign link or an image.
                     self._trace(state, run, "guard", "answer_check", output=text, error="; ".join(problems))
                     text = "Ответ агента скрыт проверкой: " + "; ".join(problems) + ". Проверьте обращение вручную."
                     message["content"] = text
@@ -241,7 +232,6 @@ class Harness:
                     self._trace(state, run, "guard", name, input=raw, output=result, reasoning=_why(raw),
                                 error="skipped")
                 elif recent[-3:] == [recent[-1]] * 3:
-                    # Loop guard: the same call with the same arguments three times in a row.
                     result = T.error("business_rule", "Третий одинаковый вызов подряд. Прогон остановлен.", "")
                     self._trace(state, run, "guard", name, input=raw, output=result, reasoning=_why(raw),
                                 error="loop")
@@ -315,15 +305,14 @@ class Harness:
                     output={"action_id": action_id, "expires": state["pending"]["expires"],
                             "note": "the action waits for the operator, nothing is sent"})
 
-    def _close_pending(self, state: dict, run: dict, outcome: dict) -> None:
-        """Write the true outcome of the action as the result of the model's tool call."""
+    def _close_pending(self, state: dict, outcome: dict) -> None:
         pending = state["pending"]
         state["messages"].append(_tool_message(pending["tool_call_id"], pending["tool"], outcome))
         state["pending"] = None
         self._settle(state)
 
     def _close_open_calls(self, state: dict, run: dict) -> None:
-        """A crash can leave tool calls with no result. The model API refuses such a history, so close them."""
+        # A crash can leave tool calls with no result, and the model API refuses such a history.
         answered = {m["tool_call_id"] for m in state["messages"] if m["role"] == "tool"}
         last = next((m for m in reversed(state["messages"]) if m["role"] == "assistant"), None)
         for call in (last or {}).get("tool_calls", []):
@@ -341,7 +330,6 @@ class Harness:
         state["status"] = "needs_human" if state["card"]["needs_human"] else "idle"
 
     def _stop(self, state: dict, run: dict, reason: str) -> dict:
-        """A limit stopped the run. Fail closed: the appeal goes to a person."""
         state["flags"]["limit"] = reason
         self._settle(state)
         text = f"Прогон остановлен по лимиту: {reason}. Обращение передано человеку."
@@ -349,8 +337,6 @@ class Harness:
         state["messages"].append({"role": "assistant", "content": text})
         store.save_state(self.db, state)
         return self._result(state, run, "answer", text)
-
-    # Helpers
 
     def _load(self, session_id: str, operator_id: str) -> dict | None:
         state = store.load_state(self.db, session_id)

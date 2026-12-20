@@ -4,7 +4,6 @@ import time
 import uuid
 from collections import defaultdict, deque
 from datetime import date
-from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Header, Request
@@ -19,14 +18,13 @@ from . import tools as T
 from .config import ROOT, load_settings
 from .harness import Harness
 
-# Error codes of the harness and of this layer, with their HTTP status.
 HTTP_STATUS = {
     "unauthorized": 401, "not_found": 404, "busy": 409, "wrong_action": 409, "wrong_owner": 409, "expired": 409,
     "empty_message": 422, "message_too_long": 422, "bad_decision": 422, "bad_request": 422,
     "rate_limit": 429, "model_unavailable": 503, "internal": 500,
 }
 NO_TOKEN = "Нужен заголовок Authorization: Bearer <токен оператора>."
-UI_DIR = ROOT / "web" / "dist"  # the built operator interface; `make ui` makes it
+UI_DIR = ROOT / "web" / "dist"
 
 
 class NewSession(BaseModel):
@@ -46,8 +44,6 @@ class Decision(BaseModel):
 
 
 class Limits:
-    """Rate limit per operator and one request at a time per session. Both live in the memory of one process."""
-
     def __init__(self, per_minute: int):
         self.per_minute = per_minute
         self.calls = defaultdict(deque)
@@ -83,7 +79,6 @@ def fail(request_id: str, code: str, message: str, extra: dict | None = None) ->
 
 
 def from_result(result: dict) -> tuple[int, dict]:
-    """Turn a harness result into a response. The API never reads the model text to decide anything."""
     if result["status"] == "error":
         return fail(result["request_id"], result["error"]["code"], result["error"]["message"],
                     {"session_status": result["session_status"]})
@@ -99,8 +94,7 @@ def respond(code: int, body: dict, replay: bool = False) -> JSONResponse:
 
 
 def public_state(state: dict) -> dict:
-    """What the operator sees of a session: status, card, pending action and the dialogue without tool data.
-    The text that comes with tool calls is the reason for a step. It is in the trace, not in the dialogue."""
+    # The text that comes with tool calls is the reason for a step: the trace shows it, the dialogue does not.
     history = [{"role": m["role"], "text": m["content"]} for m in state["messages"]
                if m["role"] in ("user", "assistant") and m.get("content") and not m.get("tool_calls")]
     return {
@@ -110,7 +104,7 @@ def public_state(state: dict) -> dict:
     }
 
 
-def create_app(harness: Harness | None = None, ui_dir: Path = UI_DIR) -> FastAPI:
+def create_app(harness: Harness | None = None) -> FastAPI:
     harness = harness or Harness(load_settings())
     settings = harness.settings
     limits = Limits(settings.rate_limit_per_min)
@@ -135,7 +129,7 @@ def create_app(harness: Harness | None = None, ui_dir: Path = UI_DIR) -> FastAPI
 
     @app.exception_handler(Exception)
     def internal(request: Request, exc: Exception):
-        # No stack trace goes to the client. The request id finds the request in the log.
+        # No stack trace goes to the client.
         print(f"request {request.state.request_id}: {type(exc).__name__}: {exc}", flush=True)
         return respond(*fail(request.state.request_id, "internal", "Внутренняя ошибка сервиса. Повторите запрос позже."))
 
@@ -148,7 +142,6 @@ def create_app(harness: Harness | None = None, ui_dir: Path = UI_DIR) -> FastAPI
         return bool(state) and state["operator_id"] == operator_id
 
     def guarded(request: Request, authorization, idempotency_key, session_id, work) -> JSONResponse:
-        """The checks of each POST route: operator, rate limit, owner, saved answer, one request per session."""
         rid = request.state.request_id
         operator_id = operator_of(authorization)
         if not operator_id:
@@ -214,17 +207,13 @@ def create_app(harness: Harness | None = None, ui_dir: Path = UI_DIR) -> FastAPI
         if state.get("status") == "error":
             return respond(*fail(rid, "not_found", "Сессия не найдена."))
         status = "needs_confirmation" if state["pending"] else "answer"
-        # The display forms of two card fields: the title of the category and the sources of the draft.
         card = state["card"]
         shown = {"category_title": T.CATEGORIES[card["category"]]["title"] if card["category"] else None,
                  "sources": [{"doc_id": c["doc_id"], "title": c["title"], "source": c["source"]}
                              for c in kb.get_chunks(harness.db, card["source_ids"])]}
         return respond(200, {"status": status, "session": {**public_state(state), **shown}, "request_id": rid})
 
-    # Read-only routes for the operator interface
-
     def read(request: Request, authorization, work, missing: str) -> JSONResponse:
-        """The check of each route below: the operator. `work` gives the body, or None for 404."""
         rid = request.state.request_id
         operator_id = operator_of(authorization)
         if not operator_id:
@@ -235,7 +224,6 @@ def create_app(harness: Harness | None = None, ui_dir: Path = UI_DIR) -> FastAPI
         return respond(200, {"status": "answer", **body, "request_id": rid})
 
     def appeal_view(operator_id: str, appeal_id: str) -> dict | None:
-        """The appeal with masked personal data, and the newest session of this operator for it."""
         appeal = store.get_appeal(harness.db, appeal_id)
         if not appeal:
             return None
@@ -270,8 +258,8 @@ def create_app(harness: Harness | None = None, ui_dir: Path = UI_DIR) -> FastAPI
             return {"trace": view} if view else None
         return read(request, authorization, work, "Сессия не найдена.")
 
-    # The interface is static files. The API routes above keep their paths.
-    if (Path(ui_dir) / "index.html").is_file():
-        app.mount("/", StaticFiles(directory=ui_dir, html=True), name="ui")
+    # Mount last, so that the API routes keep their paths.
+    if (UI_DIR / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=UI_DIR, html=True), name="ui")
 
     return app

@@ -36,7 +36,6 @@ def make_harness(settings):
 
 @pytest.fixture
 def ctx(settings):
-    """A tool context on a fresh database with the test appeals and the test KB."""
     store.init(settings.db_path)
     store.load_appeals(settings.db_path, TEST_DATA / "appeals" / "test.jsonl")
     kb.ensure_index(settings.db_path, TEST_DATA / "kb")
