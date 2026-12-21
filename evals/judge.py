@@ -1,4 +1,4 @@
-"""The LLM judge: one criterion in one call, the answer yes, no or unknown, a cache on disk."""
+"""LLM-судья: один критерий за вызов, ответ yes, no или unknown, кэш на диске."""
 import hashlib
 import json
 import re
@@ -22,13 +22,13 @@ SYSTEM = """Ты проверяешь работу помощника опера
 
 
 def make_judge_model(settings):
-    """JUDGE_MODEL, or the model of the agent if it is empty. The judge writes its reasoning first, so it gets 60 s."""
+    """JUDGE_MODEL, а если она не задана — модель агента. Судья сначала пишет обоснование, поэтому ему даётся 60 с."""
     name = settings.judge_model or settings.llm_model
     return make_model(replace(settings, llm_model=name, model_timeout_s=max(settings.model_timeout_s, 60)))
 
 
 def without_why(raw: str | None) -> str:
-    """The arguments of a tool call without `why`: the reasoning of the agent is not for the judge."""
+    """Аргументы вызова инструмента без `why`: рассуждения агента судье не показываем."""
     try:
         args = json.loads(raw or "")
     except json.JSONDecodeError:
@@ -39,7 +39,7 @@ def without_why(raw: str | None) -> str:
 
 
 def build_material(request: list[str], trace: list[dict], answer: str, draft: str | None, pending: bool) -> dict:
-    """What the judge sees: the requests of the operator, the tool data and the answer."""
+    """Что видит судья: запросы оператора, данные инструментов и ответ."""
     tool_data = []
     for row in trace:
         if row["kind"] in ("tool", "guard", "confirm"):
@@ -54,7 +54,7 @@ def build_material(request: list[str], trace: list[dict], answer: str, draft: st
 
 
 def parse_verdict(text: str) -> tuple[str, str]:
-    """Read the JSON object from the reply. A reply with no valid verdict is `unknown`."""
+    """Читает JSON-объект из ответа. Ответ без допустимого вердикта считается `unknown`."""
     for candidate in reversed(re.findall(r"\{.*?\}", text, re.DOTALL)):
         try:
             data = json.loads(candidate)

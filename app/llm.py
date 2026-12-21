@@ -11,7 +11,7 @@ class LLMError(Exception):
 
 
 def _clean(text) -> str:
-    # SQLite and JSON cannot store lone surrogates.
+    # SQLite и JSON не умеют хранить одиночные суррогаты.
     return str(text or "").encode("utf-8", "replace").decode("utf-8")
 
 
@@ -42,12 +42,12 @@ def make_model(settings):
                for url, key, name, body in providers]
 
     def model(messages, tools, timeout_s=None):
-        # timeout_s is the time for all attempts. Each attempt has at most settings.model_timeout_s.
+        # timeout_s — время на все попытки. На каждую попытку — не больше settings.model_timeout_s.
         deadline = time.monotonic() + (timeout_s or settings.model_timeout_s)
         error = "no time left for the model call"
         attempts = 0
         for number, (client, url, name, body) in enumerate(clients, 1):
-            # OpenRouter adds the cost in USD to the usage block on request.
+            # OpenRouter по запросу добавляет в блок usage стоимость в долларах.
             extra = {**body, **({"usage": {"include": True}} if "openrouter" in url else {})}
             for pause in RETRY_PAUSES_S:
                 left = deadline - time.monotonic() - pause
@@ -56,7 +56,7 @@ def make_model(settings):
                 time.sleep(pause)
                 limit = min(left, settings.model_timeout_s)
                 attempts += 1
-                # The HTTP timeout limits each read, not the whole reply. The pool limits the whole call.
+                # HTTP-таймаут ограничивает каждое чтение, а не весь ответ. Весь вызов ограничивает пул.
                 pool = ThreadPoolExecutor(max_workers=1)
                 try:
                     response = pool.submit(
@@ -80,12 +80,12 @@ def make_model(settings):
                 except (APITimeoutError, TimeoutError):
                     error = f"{name}: timeout"
                     if number < len(clients):
-                        break  # A provider that hangs once will likely hang again: go to the fallback.
-                    # No fallback provider is left: try the same provider again if time is left.
+                        break  # Провайдер, который завис один раз, скорее всего зависнет снова: переходим на резервный.
+                    # Резервного провайдера не осталось: пробуем тот же ещё раз, если есть время.
                 except APIConnectionError as e:
                     error = f"{name}: {type(e).__name__}"
                 except Exception as e:
-                    # A body that is not JSON or a reply in a wrong form.
+                    # Тело не в формате JSON или ответ неверной формы.
                     error = f"{name}: bad response ({type(e).__name__})"
                 finally:
                     pool.shutdown(wait=False)

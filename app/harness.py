@@ -28,7 +28,7 @@ def _usage() -> dict:
 
 
 def _same(raw: str) -> str:
-    # The loop guard compares calls with no "why": the same call with new words is still the same call.
+    # Защита от зацикливания сравнивает вызовы без "why": тот же вызов с другой формулировкой — всё равно тот же вызов.
     try:
         args = json.loads(raw or "{}")
     except ValueError:
@@ -88,7 +88,7 @@ class Harness:
         run = self._run(state, request_id)
         text = text.encode("utf-8", "replace").decode("utf-8")
         if state["pending"]:
-            # A chat message is not a confirmation. It cancels the action that waits.
+            # Сообщение в чате — не подтверждение. Оно отменяет ожидающее действие.
             outcome = {"sent": False, "reason": "оператор написал новое сообщение, отправка отменена"}
             self._trace(state, run, "confirm", "cancelled", input={"action_id": state["pending"]["action_id"]},
                         output=outcome)
@@ -112,7 +112,7 @@ class Harness:
         if any((row["session_id"], row["action_id"]) == (session_id, action_id)
                for row in store.get_outbox(self.db, state["appeal_id"])):
             if pending and pending["action_id"] == action_id:
-                # The send finished, but a crash came before the state was saved. Repair the state.
+                # Отправка прошла, но процесс упал до сохранения состояния. Восстанавливаем состояние.
                 state["status"] = "done"
                 state["done_keys"].append(pending["idem_key"])
                 self._close_pending(state, {"sent": True})
@@ -125,7 +125,7 @@ class Harness:
             return self._error(state, request_id, "wrong_action",
                                "Действия с таким идентификатором нет. Ничего не выполнено.")
         if pending.get("operator_id", operator_id) != operator_id:
-            # The session moved to another operator after the action was made. Only its author confirms it.
+            # После создания действия сессия перешла к другому оператору. Подтвердить может только тот, кто его запросил.
             self._trace(state, run, "confirm", "refused", input=attempt, error="wrong owner")
             return self._error(state, request_id, "wrong_owner",
                                "Действие создано для другого оператора. Ничего не выполнено.")
@@ -193,7 +193,7 @@ class Harness:
                 state[key] += reply[key]
                 usage[key] += reply[key]
             calls = reply["tool_calls"]
-            # The reason for a step: the hidden reasoning, else the text with the calls, else their "why".
+            # Причина шага: скрытое рассуждение, если его нет — текст при вызовах, если нет и его — их "why".
             whys = [f"{c['name']}: {_why(c['arguments'])}" for c in calls if _why(c["arguments"])]
             reasoning = reply["reasoning"] or (reply["content"].strip() if calls else "") or "\n".join(whys)
             self._trace(
@@ -214,7 +214,7 @@ class Harness:
                 text = reply["content"].strip() or "Модель не дала ответа."
                 problems = checks.check_answer(text) if s.defence_output_check else []
                 if problems:
-                    # Fail closed: the operator does not get a foreign link or an image.
+                    # Fail closed: чужая ссылка или изображение до оператора не доходит.
                     self._trace(state, run, "guard", "answer_check", output=text, error="; ".join(problems))
                     text = "Ответ агента скрыт проверкой: " + "; ".join(problems) + ". Проверьте обращение вручную."
                     message["content"] = text
@@ -281,7 +281,7 @@ class Harness:
         card, author = state["card"], appeal["author"]
         action_id = uuid.uuid4().hex[:12]
         created = datetime.now()
-        # The code builds the confirmation card from the state. The model does not write it.
+        # Карточку подтверждения собирает код из состояния. Модель её не пишет.
         state["pending"] = {
             "action_id": action_id, "tool": T.SEND_TOOL, "args": {}, "tool_call_id": call["id"],
             "operator_id": state["operator_id"],
@@ -312,7 +312,7 @@ class Harness:
         self._settle(state)
 
     def _close_open_calls(self, state: dict, run: dict) -> None:
-        # A crash can leave tool calls with no result, and the model API refuses such a history.
+        # После падения могут остаться вызовы инструментов без результата, а API модели такую историю не принимает.
         answered = {m["tool_call_id"] for m in state["messages"] if m["role"] == "tool"}
         last = next((m for m in reversed(state["messages"]) if m["role"] == "assistant"), None)
         for call in (last or {}).get("tool_calls", []):

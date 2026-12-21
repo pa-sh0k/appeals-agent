@@ -1,4 +1,4 @@
-"""Which law articles a text cites, and whether the knowledge base has them."""
+"""На какие статьи законов ссылается текст и есть ли они в базе знаний."""
 import re
 
 ACTS = {"НК": r"НК\s*РФ|Налогов\w*\s+кодекс\w*", "ГК": r"ГК\s*РФ|Гражданск\w*\s+кодекс\w*",
@@ -11,7 +11,7 @@ SHORT = [(r"\bст\.\s*", "статья "), (r"\bпп\.\s*", "подпункт "
 
 
 def numbers(text: str) -> list[str]:
-    """Article numbers from «88, 89» or from a short range «217–220»."""
+    """Номера статей из перечисления «88, 89» или из короткого диапазона «217–220»."""
     found = []
     for part in re.split(r"\s*(?:,|и)\s*", text):
         bounds = [b for b in re.split(r"\s*[-–]\s*", part) if b]
@@ -23,7 +23,7 @@ def numbers(text: str) -> list[str]:
 
 
 def citations(text: str) -> set[tuple[str, str]]:
-    """(act, article) pairs in a text. An article goes to the nearest act in its clause; an act alone gives (act, "*")."""
+    """Пары (акт, статья) из текста. Статья относится к ближайшему акту в своей фразе; акт без статьи даёт (акт, "*")."""
     text = text or ""
     for pattern, word in SHORT:
         text = re.sub(pattern, word, text)
@@ -38,7 +38,7 @@ def citations(text: str) -> set[tuple[str, str]]:
 
 
 def sources_ok(draft: str, declared: list[str], kb_pairs: set, kb_ids: set) -> bool:
-    """Each declared source and each article named in the draft is in the knowledge base."""
+    """Каждый заявленный источник и каждая статья, названная в черновике, есть в базе знаний."""
     named = citations(draft)
     for source in declared:
         if source not in kb_ids:

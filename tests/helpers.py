@@ -33,7 +33,7 @@ def say(text):
 
 
 class FakeModel:
-    # Each item of the script is a reply, or a function that gets the messages and gives a reply.
+    # Каждый элемент сценария — готовый ответ или функция, которая получает сообщения и возвращает ответ.
     def __init__(self, script):
         self.script = list(script)
         self.inputs = []

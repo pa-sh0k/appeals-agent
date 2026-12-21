@@ -1,11 +1,11 @@
 import re
 
-SP = r"[    ]"  # space, no-break space, thin space, narrow no-break space
+SP = r"[    ]"  # пробел, неразрывный, тонкий и узкий неразрывный пробелы
 DASH = r"[-‐-―−]"
 SEP = rf"(?:{SP}|{DASH}|\.)"
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
-# The order is important: the long patterns go first.
+# Порядок важен: длинные шаблоны идут первыми.
 PATTERNS = [
     ("[EMAIL]", EMAIL),
     ("[КАРТА]", re.compile(rf"(?<!\d)\d{{4}}{SEP}?\d{{4}}{SEP}?\d{{4}}{SEP}?\d{{4}}(?!\d)")),
@@ -28,7 +28,7 @@ def _plain(word: str) -> str:
 
 
 def _stems(part: str) -> list[str]:
-    # The start of a name that stays in each case: «Смирнова» and «Смирновой» start with «смирно».
+    # Начало имени, которое не меняется по падежам: «Смирнова» и «Смирновой» начинаются на «смирно».
     if len(part) <= 3:
         keep = len(part)
     elif len(part) <= 5:
@@ -37,7 +37,7 @@ def _stems(part: str) -> list[str]:
         keep = len(part) - 2
     stems = [part[:keep]]
     if len(part) >= 3 and part[-2] in "ео" and part[-1] not in "аеиоуыэюя":
-        # The vowel drops out in other cases: «Павел» and «Павла», «Лев» and «Льва».
+        # В косвенных падежах гласная выпадает: «Павел» и «Павла», «Лев» и «Льва».
         stems += [part[:-2] + part[-1], part[:-2] + "ь" + part[-1]]
     return stems
 

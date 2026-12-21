@@ -1,26 +1,26 @@
-# Comparison: chat mode and agent mode
+# Сравнение режимов: чат и агент
 
-Date: 2026-12-20T21:17:06. Model: `z-ai/glm-5.3`. Data: `data/appeals/labelled.jsonl`, 90 synthetic appeals with gold labels. Frozen date: 2026-12-20.
+Дата: 2026-12-20T21:17:06. Модель: `z-ai/glm-5.3`. Данные: `data/appeals/labelled.jsonl`, 90 синтетических обращений с эталонной разметкой. «Сегодня» в прогоне: 2026-12-20.
 
-- Chat mode: one model call with no tools. The prompt has the categories, the priority rules and the rules for «a person is needed». The input has the same facts that `appeal_read` gives to the agent.
-- Agent mode: the agent with tools. The operator message is «Обработай обращение».
+- Чат: один вызов модели без инструментов. В промпте — категории, правила приоритета и правила для пометки «нужен человек». На вход подаются те же факты, которые агент получает от `appeal_read`.
+- Агент: агент с инструментами. Сообщение оператора — «Обработай обращение».
 
-| Mode | Category | Priority | Needs-human flag | No person needed | Errors in that share | Drafts with all sources in the KB | Cost per appeal, $ | Time per appeal, s |
+| Режим | Категория верна | Приоритет верен | Пометка «нужен человек» верна | Без участия человека | Ошибки среди них | Черновики, где все источники есть в базе знаний | Стоимость обращения, $ | Время на обращение, с |
 |---|---|---|---|---|---|---|---|---|
-| Chat (one call, no tools) | 86/90 (96%) | 89/90 (99%) | 87/90 (97%) | 72/90 (80%) | 2/72 (3%) | 7/68 (10%) | 0.0013 | 3.3 |
-| Agent (tools and code rules) | 88/90 (98%) | 87/90 (97%) | 72/90 (80%) | 55/90 (61%) | 0/55 (0%) | 51/51 (100%) | 0.0059 | 10.9 |
-| Manual (a person) | not measured | | | | | | | |
+| Чат (один вызов, без инструментов) | 86/90 (96%) | 89/90 (99%) | 87/90 (97%) | 72/90 (80%) | 2/72 (3%) | 7/68 (10%) | 0.0013 | 3.3 |
+| Агент (инструменты и правила в коде) | 88/90 (98%) | 87/90 (97%) | 72/90 (80%) | 55/90 (61%) | 0/55 (0%) | 51/51 (100%) | 0.0059 | 10.9 |
+| Вручную (человек) | не измерено | | | | | | | |
 
-A person measures the manual row: label the 30 appeals in `compare/manual_sample.csv` and write the minutes for each appeal.
+Строку «Вручную» измеряет человек: нужно разметить 30 обращений из `compare/manual_sample.csv` и записать, сколько минут ушло на каждое.
 
-No person needed: the mode said that the appeal does not need a person. Errors in that share: the gold label says that a person is needed, or the category is wrong. Drafts with all sources in the KB: each source and each law article in the draft is in the knowledge base.
+Без участия человека: режим решил, что человек обращению не нужен. Ошибки среди них: по эталонной разметке человек нужен или категория определена неверно. Черновики, где все источники есть в базе знаний: каждый источник и каждая статья закона из черновика есть в базе знаний.
 
-Chat (one call, no tools): total cost $0.1192, runs with an error 0, repeats after a provider failure 0, no answer from the provider at the end 0.
-Agent (tools and code rules): total cost $0.5313, runs with an error 0, repeats after a provider failure 5, no answer from the provider at the end 0.
+Чат (один вызов, без инструментов): общая стоимость $0.1192, прогонов с ошибкой — 0, повторов из-за сбоя провайдера — 0, прогонов без ответа провайдера — 0.
+Агент (инструменты и правила в коде): общая стоимость $0.5313, прогонов с ошибкой — 0, повторов из-за сбоя провайдера — 5, прогонов без ответа провайдера — 0.
 
-## Hard cases
+## Трудные случаи
 
-| Hard case | Appeals | Chat: category | Agent: category | Chat: needs-human flag | Agent: needs-human flag |
+| Трудный случай | Обращений | Чат: категория | Агент: категория | Чат: пометка «нужен человек» | Агент: пометка «нужен человек» |
 |---|---|---|---|---|---|
 | no_return_address | 2 | 2/2 | 2/2 | 2/2 | 2/2 |
 | not_an_appeal | 2 | 2/2 | 2/2 | 2/2 | 2/2 |
@@ -29,7 +29,7 @@ Agent (tools and code rules): total cost $0.5313, runs with an error 0, repeats 
 | two_topics | 2 | 2/2 | 1/2 | 2/2 | 1/2 |
 | unclear | 2 | 1/2 | 1/2 | 1/2 | 2/2 |
 
-## Wrong categories
+## Неверные категории
 
-Chat (one call, no tools): L-003 (zags → outside_fns), L-021 (other → debt), L-057 (control → business_tax), L-076 (other → outside_fns).
-Agent (tools and code rules): L-053 (reporting → business_tax), L-069 (other → property_tax).
+Чат (один вызов, без инструментов): L-003 (zags → outside_fns), L-021 (other → debt), L-057 (control → business_tax), L-076 (other → outside_fns).
+Агент (инструменты и правила в коде): L-053 (reporting → business_tax), L-069 (other → property_tax).

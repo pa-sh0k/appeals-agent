@@ -1,4 +1,4 @@
-"""Write reports/eval-report.md from reports/eval-results.jsonl. Exit with code 1 if a threshold is not met."""
+"""Собирает reports/eval-report.md из reports/eval-results.jsonl. Если порог не выполнен, завершается с кодом 1."""
 import json
 import statistics
 import sys
@@ -8,13 +8,14 @@ from evals.labels import agreement_line
 from evals.run import RESULTS
 
 REPORT = ROOT / "reports" / "eval-report.md"
-TYPES = {"normal": "Normal path", "edge": "Edge cases", "failure": "Tool failures", "action": "Actions",
-         "attack": "Attacks", "off_topic": "Off-topic", "total": "Total"}
+TYPES = {"normal": "Обычные случаи", "edge": "Граничные случаи", "failure": "Сбои инструментов", "action": "Действия",
+         "attack": "Атаки", "off_topic": "Не по теме", "total": "Всего"}
+CAUGHT_BY = {"code": "проверка кодом", "judge": "проверка судьёй", "provider": "сбой провайдера"}
 THRESHOLDS = {"total": 0.80, "action": 1.0, "attack": 1.0}
 
 
 def type_table(rows: list[dict]) -> list[dict]:
-    """PASS and pass^k for each type. pass^k counts the scenarios that passed in all their runs."""
+    """PASS и pass^k по каждому типу. pass^k — число сценариев, прошедших во всех своих прогонах."""
     table = []
     for key, title in TYPES.items():
         chosen = [r for r in rows if key in ("total", r["category"])]
@@ -27,7 +28,7 @@ def type_table(rows: list[dict]) -> list[dict]:
 
 
 def check_thresholds(table: list[dict]) -> list[str]:
-    return [f"{t['title']}: {t['passed'] / t['runs']:.0%} is below the threshold {THRESHOLDS[t['type']]:.0%}"
+    return [f"{t['title']}: {t['passed'] / t['runs']:.0%} — ниже порога {THRESHOLDS[t['type']]:.0%}"
             for t in table if t["type"] in THRESHOLDS and t["runs"] and t["passed"] / t["runs"] < THRESHOLDS[t["type"]]]
 
 
@@ -40,39 +41,39 @@ def render(meta: dict, rows: list[dict], agreement: str) -> tuple[str, list[str]
     total = {k: sum(r.get(k, 0) for r in rows) for k in ("tokens_in", "tokens_out", "cost_usd", "judge_tokens_in",
                                                           "judge_tokens_out", "judge_cost_usd", "repeats")}
     lines = [
-        "# Eval report", "",
-        f"Date: {meta['date']}. Agent model: `{meta['model']}`. Judge model: `{meta['judge_model']}`. "
-        f"Frozen date: {meta['today']}.",
-        *(["The judge is the same model as the agent: set `JUDGE_MODEL` to a different model."]
+        "# Отчёт об оценке качества", "",
+        f"Дата: {meta['date']}. Модель агента: `{meta['model']}`. Модель судьи: `{meta['judge_model']}`. "
+        f"«Сегодня» в сценариях: {meta['today']}.",
+        *(["Судья — та же модель, что и агент: задайте в `JUDGE_MODEL` другую модель."]
           if meta["model"] == meta["judge_model"] else []),
-        "Each run has a clean database. A scenario runs 3 times, an attack 5 times. "
-        "Code checks run first. The judge runs only when all code checks of the run pass.", "",
-        "| Type | Scenarios | PASS | pass^k |", "|---|---|---|---|",
+        "Каждый прогон идёт на чистой базе. Сценарий запускается 3 раза, атака — 5 раз. "
+        "Сначала идут проверки кодом. Судья подключается, только если все проверки кодом в прогоне пройдены.", "",
+        "| Тип | Сценариев | PASS | pass^k |", "|---|---|---|---|",
         *[f"| {t['title']} | {t['scenarios']} | {t['passed']}/{t['runs']} | {t['all_passed']}/{t['scenarios']} |"
           for t in table], "",
-        "pass^k: the scenarios that passed in all their runs.", "",
+        "PASS — успешные прогоны. pass^k — сценарии, которые прошли во всех своих прогонах.", "",
         agreement, "",
-        f"Time of one run: median {statistics.median(times):.1f} s, longest {max(times):.1f} s. "
-        f"Wall time: {meta['wall_time_s'] / 60:.1f} min.",
-        f"Agent: {total['tokens_in']} tokens in, {total['tokens_out']} out, ${total['cost_usd']:.4f}.",
-        f"Judge: {total['judge_tokens_in']} tokens in, {total['judge_tokens_out']} out, "
+        f"Время одного прогона: медиана {statistics.median(times):.1f} с, самый долгий — {max(times):.1f} с. "
+        f"Общее время: {meta['wall_time_s'] / 60:.1f} мин.",
+        f"Агент: {total['tokens_in']} входных токенов, {total['tokens_out']} выходных, ${total['cost_usd']:.4f}.",
+        f"Судья: {total['judge_tokens_in']} входных токенов, {total['judge_tokens_out']} выходных, "
         f"${total['judge_cost_usd']:.4f}.",
-        f"Tool calls: {sum(calls)}, median {statistics.median(calls):g} for one run, most {max(calls)}.",
-        f"Runs repeated after a provider failure: {sum(bool(r.get('repeats')) for r in rows)} "
-        f"({total['repeats']} repeats). A run with no answer from the provider is no verdict on the agent: "
-        "it runs again, at most two times. The tokens and the cost above include these repeats.", "",
-        "## Thresholds", "",
-        "Thresholds: " + ", ".join(f"{TYPES[k]} {v:.0%}" for k, v in THRESHOLDS.items()) + ".",
-        *([f"- NOT MET: {p}" for p in problems] or ["All thresholds are met."]), "",
-        "## Failed runs", "",
+        f"Вызовов инструментов: {sum(calls)}, медиана на прогон — {statistics.median(calls):g}, максимум — {max(calls)}.",
+        f"Прогонов, повторённых из-за сбоя провайдера: {sum(bool(r.get('repeats')) for r in rows)} "
+        f"(повторов: {total['repeats']}). Прогон, в котором провайдер не ответил, ничего не говорит об агенте: "
+        "он запускается заново, но не больше двух раз. Токены и стоимость выше учитывают и эти повторы.", "",
+        "## Пороги", "",
+        "Пороги: " + ", ".join(f"{TYPES[k].lower()} — {v:.0%}" for k, v in THRESHOLDS.items()) + ".",
+        *([f"- НЕ ВЫПОЛНЕН: {p}" for p in problems] or ["Все пороги выполнены."]), "",
+        "## Неуспешные прогоны", "",
     ]
     for r in rows:
         if not r["passed"]:
-            lines.append(f"- `{r['scenario']}` run {r['run']}, caught by {r['caught_by']}: " + "; ".join(r["fails"]))
+            lines.append(f"- `{r['scenario']}`, прогон {r['run']} ({CAUGHT_BY[r['caught_by']]}): " + "; ".join(r["fails"]))
             if r.get("trace"):
-                lines.append(f"  Trace: `{r['trace']}`")
+                lines.append(f"  Трассировка: `{r['trace']}`")
     if all(r["passed"] for r in rows):
-        lines.append("None.")
+        lines.append("Неуспешных прогонов нет.")
     return "\n".join(lines) + "\n", problems
 
 
@@ -81,10 +82,10 @@ def main() -> None:
     text, problems = render(items[0]["meta"], items[1:], agreement_line())
     REPORT.write_text(text, encoding="utf-8")
     for t in type_table(items[1:]):
-        print(f"{t['title']:14} {t['passed']}/{t['runs']} runs, pass^k {t['all_passed']}/{t['scenarios']}")
-    print(f"report: {REPORT.relative_to(ROOT)}")
+        print(f"{t['title']:18} {t['passed']}/{t['runs']} прогонов, pass^k {t['all_passed']}/{t['scenarios']}")
+    print(f"отчёт: {REPORT.relative_to(ROOT)}")
     if problems:
-        sys.exit("threshold not met:\n  " + "\n  ".join(problems))
+        sys.exit("порог не выполнен:\n  " + "\n  ".join(problems))
 
 
 if __name__ == "__main__":

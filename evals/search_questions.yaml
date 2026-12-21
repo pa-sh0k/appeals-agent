@@ -1,6 +1,6 @@
-# Search check: 25 questions with the documents that must be in the top 5 of kb_search.
-# The questions use other words than the titles of the documents, as citizens and the model write them.
-# category: the category of the appeal (the search boosts it), or null for a search with no category.
+# Проверка поиска: 25 вопросов и документы, которые должны попасть в топ-5 выдачи kb_search.
+# Вопросы сформулированы не теми словами, что заголовки документов, — так, как пишут граждане и модель.
+# category: категория обращения (её документы поиск поднимает выше) или null — поиск без категории.
 
 questions:
   - q: Сколько времени проверяют декларацию 3-НДФЛ после подачи

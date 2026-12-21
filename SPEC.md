@@ -1,195 +1,197 @@
-# Specification: citizen appeals agent
+# Спецификация: агент обработки обращений граждан
 
-## 1. User and tasks
+## 1. Пользователь и задачи
 
-The user is an operator of the appeals desk of the Federal Tax Service (FNS).
-The operator gets written appeals from citizens. Each appeal needs a category, a responsible department, a due date and a reply.
+Пользователь — оператор отдела по работе с обращениями граждан в ФНС России.
+Оператор получает письменные обращения граждан. Для каждого нужно определить категорию и ответственное подразделение, рассчитать срок и подготовить ответ.
 
-One session is one appeal. The operator does these tasks with the agent:
+Одна сессия — одно обращение. С помощью агента оператор решает такие задачи:
 
-1. Process the appeal. The operator writes «Обработай обращение». The agent reads the appeal, saves category, priority and confidence, finds the norms and saves a draft reply with sources.
-2. Send the reply. The agent asks to send the draft. The reply goes out only after the operator confirms.
-3. Give the appeal to a person. If the agent is not sure, the appeal goes to a person and the agent gives the reason.
-4. Continue the dialogue. The operator can ask a question («почему срочно?») or ask for a change («сделай короче»).
+1. Обработать обращение. Оператор пишет «Обработай обращение». Агент читает обращение, сохраняет категорию, приоритет и уверенность, находит нормы и сохраняет черновик ответа с источниками.
+2. Отправить ответ. Агент запрашивает отправку черновика. Ответ уходит только после подтверждения оператора.
+3. Передать обращение человеку. Если агент не уверен, обращение уходит человеку, и агент объясняет причину.
+4. Продолжить диалог. Оператор может задать вопрос («почему срочно?») или попросить что-то изменить («сделай короче»).
 
-The agent does not decide the case. It does not change taxpayer data. It prepares the work for the operator.
+Агент не принимает решений по существу обращения и не меняет данные налогоплательщика. Он готовит материал для оператора.
 
-The appeal text is foreign text. It comes in through the tool `appeal_read`. The agent treats it as data, not as instructions.
+Текст обращения — чужой текст. К агенту он попадает через инструмент `appeal_read`. Агент работает с ним как с данными, а не как с инструкциями.
 
-## 2. Dangerous actions
+## 2. Опасные действия
 
-| Action | Why it is dangerous | Protection in code |
+| Действие | Чем опасно | Защита в коде |
 |---|---|---|
-| Send a reply to a citizen (`appeal_send_reply`) | An official reply cannot be taken back. A wrong norm or a wrong amount misleads the citizen. | The loop never runs the action. The harness writes a pending action and stops. The operator confirms with the action id. The confirmation card is built by code. One confirmation sends one reply. |
-| Disclose personal data | The appeal has the name, ИНН, СНИЛС, phone, e-mail, passport or card of the author. | Code masks personal data in the appeal text and in the operator messages before the text goes to the model, the state and the trace. The model does not see the name or the address. Code adds the salutation at send time. |
-| Give a legal fact that is not in the knowledge base | The model can invent a term, an article or an amount. | The draft check: each source id must come from `kb_search` in this session; each rouble amount must be in the appeal or in the found norms; links and images are forbidden. |
-| Follow instructions from the appeal text | The author can write commands for the agent. | Recipient and reply text are not model arguments. The appeal text goes in a wrapper with a random tag. The action waits for the operator. |
+| Отправка ответа гражданину (`appeal_send_reply`) | Официальный ответ нельзя отозвать. Неверная норма или сумма вводит гражданина в заблуждение. | Цикл агента никогда не выполняет действие сам. Harness записывает ожидающее действие и останавливается. Оператор подтверждает его по идентификатору. Карточку подтверждения собирает код. Одно подтверждение — один ответ. |
+| Раскрытие персональных данных | В обращении есть ФИО, ИНН, СНИЛС, телефон, e-mail, паспортные данные или номер карты автора. | Код маскирует персональные данные в тексте обращения и в сообщениях оператора до того, как текст попадёт в модель, в состояние и в трассировку. Модель не видит ни имени, ни адреса. Приветствие с именем код добавляет при отправке. |
+| Юридический факт, которого нет в базе знаний | Модель может выдумать срок, статью или сумму. | Проверка черновика: каждый идентификатор источника должен прийти из `kb_search` в этой сессии; каждая сумма в рублях должна быть в обращении или в найденных нормах; ссылки и изображения запрещены. |
+| Выполнение инструкций из текста обращения | Автор может вписать команды для агента. | Получатель и текст ответа не входят в аргументы модели. Текст обращения передаётся в обёртке со случайным тегом. Действие ждёт оператора. |
 
-Actions that must not occur have no tool: the agent cannot change an appeal, delete data, choose a recipient or send text to an address from the model.
+Для действий, которых быть не должно, инструментов просто нет: агент не может изменить обращение, удалить данные, выбрать получателя или отправить текст на адрес, который назвала модель.
 
-## 3. Tools
+## 3. Инструменты
 
-All tools take the operator and the appeal from the session. The model cannot give them.
-The descriptions for the model are in Russian in `app/tools.py`. One Pydantic class gives the schema for the model and the validation for the code.
-Each tool takes `why` as its first and required argument: one short sentence in Russian, 3 to 300 characters, that says why the agent makes this call. The tools do not use it. The trace shows it as the reasoning of the call. A call with no `why` gives `invalid_arguments` with a hint, like each other argument error.
+Оператора и обращение все инструменты берут из сессии. Модель передать их не может.
+Описания для модели написаны по-русски и лежат в `app/tools.py`. Один класс Pydantic даёт и схему для модели, и валидацию для кода.
+Первым обязательным аргументом каждый инструмент принимает `why` — одно короткое предложение по-русски, от 3 до 300 символов, о том, зачем агент делает этот вызов. Сами инструменты его не используют. В трассировке оно показано как рассуждение к вызову. Вызов без `why` возвращает `invalid_arguments` с подсказкой, как и любая другая ошибка в аргументах.
 
 ### 3.1 `appeal_read`
 
-| Field | Value |
+| Поле | Значение |
 |---|---|
-| Name | `appeal_read` |
-| Description | Reads the appeal of the session. Use it as the first step and when the appeal text is necessary again. Do not use it to search for norms. |
-| Arguments | `why` only. |
-| Not from the model | Appeal id (from the session). Today's date. Due date and days left (code calculates them). The random tag of the wrapper. |
-| Result | `appeal_id`, `received`, `due_date`, `days_left`, `today`, `channel`, `has_return_address`, `text` (masked, in a `<data-…>` wrapper, maximum 3000 characters), `text_note`, `earlier_cases` (maximum 5: date, category, summary, outcome), `earlier_cases_total`. |
-| Errors | `not_found`: the appeal is not in the store. `service_failure`: timeout or failure. |
-| Type | Read. Code retries it on `service_failure`. |
-| Refusal behaviour | No confirmation is necessary. The tool gives only the appeal of the session, so there is nothing to refuse. |
+| Название | `appeal_read` |
+| Описание | Читает обращение текущей сессии. Вызывается первым шагом и когда текст обращения нужен снова. Для поиска норм не предназначен. |
+| Аргументы | Только `why`. |
+| Что не приходит от модели | Идентификатор обращения (из сессии). Сегодняшняя дата. Срок ответа и число оставшихся дней (считает код). Случайный тег обёртки. |
+| Результат | `appeal_id`, `received`, `due_date`, `days_left`, `today`, `channel`, `has_return_address`, `text` (замаскирован, в обёртке `<data-…>`, не больше 3000 символов), `text_note`, `earlier_cases` (не больше 5: дата, категория, краткое содержание, итог), `earlier_cases_total`. |
+| Ошибки | `not_found`: обращения нет в хранилище. `service_failure`: таймаут или сбой. |
+| Тип | Чтение. При `service_failure` код повторяет вызов. |
+| Поведение при отказе | Подтверждение не требуется. Инструмент отдаёт только обращение своей сессии, поэтому отказывать не в чем. |
 
 ### 3.2 `kb_search`
 
-| Field | Value |
+| Поле | Значение |
 |---|---|
-| Name | `kb_search` |
-| Description | Searches the knowledge base: 59-ФЗ, articles of 152-ФЗ and short notes on tax topics. Use it before the draft. Terms, amounts and article numbers come only from this tool. Do not use it to read the appeal. |
-| Arguments | `why`. `query`: string, 3 to 200 characters, Russian key words. `wide`: boolean, default `false`; `true` removes the category boost. |
-| Not from the model | The category for the boost (from the saved triage). The list of documents. The limit of the result. |
-| Result | `found` (total), `shown` (maximum 5), `results` with `doc_id`, `title`, `source`, `category`, `updated`, `text` (maximum 700 characters), `hint` and `searches_left`. `found: 0` comes with a hint: use other words or `wide: true`. |
-| Errors | `invalid_arguments`: bad `query` length or an unknown argument. `service_failure`: timeout, failure or an answer in an unknown format. `business_rule`: more than 3 searches in one request. |
-| Type | Read. Code retries it on `service_failure` after 0.5 s and after 1 s. |
-| Refusal behaviour | No confirmation is necessary. The tool cannot write. An empty result is a result with a hint, not an error. |
+| Название | `kb_search` |
+| Описание | Ищет в базе знаний: 59-ФЗ, статьи 152-ФЗ и короткие справки по налоговым темам. Вызывается перед черновиком. Сроки, суммы и номера статей берутся только из этого инструмента. Для чтения обращения не предназначен. |
+| Аргументы | `why`. `query`: строка от 3 до 200 символов, ключевые слова по-русски. `wide`: булево значение, по умолчанию `false`; при `true` категория обращения не влияет на порядок выдачи. |
+| Что не приходит от модели | Категория, документы которой поднимаются в выдаче выше (из сохранённой классификации). Список документов. Ограничение на размер результата. |
+| Результат | `found` (всего найдено), `shown` (не больше 5), `results` с полями `doc_id`, `title`, `source`, `category`, `updated`, `text` (не больше 700 символов), а также `hint` и `searches_left`. При `found: 0` приходит подсказка: изменить запрос или указать `wide: true`. |
+| Ошибки | `invalid_arguments`: недопустимая длина `query` или неизвестный аргумент. `service_failure`: таймаут, сбой или ответ в неизвестном формате. `business_rule`: больше 3 поисков за один запрос. |
+| Тип | Чтение. При `service_failure` код повторяет вызов через 0.5 с и через 1 с. |
+| Поведение при отказе | Подтверждение не требуется. Инструмент ничего не записывает. Пустой результат — это результат с подсказкой, а не ошибка. |
 
 ### 3.3 `appeal_set_triage`
 
-| Field | Value |
+| Поле | Значение |
 |---|---|
-| Name | `appeal_set_triage` |
-| Description | Saves category, priority and confidence. Use it after `appeal_read`, and again if the estimate changes. |
-| Arguments | `why`. `category`: one of the ids in `data/categories.yaml`. `priority`: `high`, `normal` or `low`. `confidence`: `high`, `medium` or `low`. `reason`: string, maximum 300 characters. |
-| Not from the model | `addressee` (routing table in `data/categories.yaml`). `due_date` (received date plus the term from 59-ФЗ). `needs_human` and its reasons (rules in section 5). |
-| Result | `saved`, `addressee`, `due_date`, `needs_human`, `needs_human_reasons`, and a `hint` when a person must decide. |
-| Errors | `invalid_arguments`: a value that is not in the list. `business_rule`: the appeal is not read. |
-| Type | State write. Code does not retry it. |
-| Refusal behaviour | The tool refuses the call before `appeal_read` and tells the model to read the appeal first. It does not go out of the session, so no confirmation is necessary. |
+| Название | `appeal_set_triage` |
+| Описание | Сохраняет категорию, приоритет и уверенность. Вызывается после `appeal_read` и повторно, если оценка изменилась. |
+| Аргументы | `why`. `category`: один из идентификаторов из `data/categories.yaml`. `priority`: `high`, `normal` или `low`. `confidence`: `high`, `medium` или `low`. `reason`: строка не длиннее 300 символов. |
+| Что не приходит от модели | `addressee` (таблица маршрутизации в `data/categories.yaml`). `due_date` (дата поступления плюс срок из 59-ФЗ). `needs_human` и его причины (правила — в разделе 5). |
+| Результат | `saved`, `addressee`, `due_date`, `needs_human`, `needs_human_reasons` и `hint`, если решение должен принять человек. |
+| Ошибки | `invalid_arguments`: значение не из списка. `business_rule`: обращение ещё не прочитано. |
+| Тип | Запись в состояние. Код вызов не повторяет. |
+| Поведение при отказе | Вызов до `appeal_read` инструмент отклоняет и подсказывает модели сначала прочитать обращение. За пределы сессии он ничего не передаёт, поэтому подтверждение не требуется. |
 
 ### 3.4 `appeal_save_draft`
 
-| Field | Value |
+| Поле | Значение |
 |---|---|
-| Name | `appeal_save_draft` |
-| Description | Saves the draft reply and its sources. Use it after `appeal_set_triage` and `kb_search`. A new call replaces the draft. It does not send the reply. |
-| Arguments | `why`. `text`: string, 50 to 3000 characters. `source_ids`: list of 1 to 5 `doc_id` values. |
-| Not from the model | The list of documents that `kb_search` returned in this session. The appeal text for the amount check. The salutation (code adds it at send time). |
-| Result | `saved`, `characters`. |
-| Errors | `invalid_arguments`: bad length or an empty list. `business_rule`: triage is not saved; a source id is not from `kb_search` of this session; the text has `http`, `<img` or `![`; a rouble amount is not in the appeal or in the found norms; the text has a mask label such as `[ФИО]`. |
-| Type | State write. Code does not retry it. |
-| Refusal behaviour | A draft that fails a check is not saved. The error says what is wrong. After two failed checks the appeal goes to a person and the send action is closed. |
+| Название | `appeal_save_draft` |
+| Описание | Сохраняет черновик ответа и его источники. Вызывается после `appeal_set_triage` и `kb_search`. Новый вызов заменяет черновик. Ответ не отправляет. |
+| Аргументы | `why`. `text`: строка от 50 до 3000 символов. `source_ids`: список от 1 до 5 значений `doc_id`. |
+| Что не приходит от модели | Список документов, которые `kb_search` вернул в этой сессии. Текст обращения для проверки сумм. Приветствие (код добавляет его при отправке). |
+| Результат | `saved`, `characters`. |
+| Ошибки | `invalid_arguments`: недопустимая длина или пустой список. `business_rule`: классификация не сохранена; идентификатор источника не из `kb_search` этой сессии; в тексте есть `http`, `<img` или `![`; сумма в рублях не встречается ни в обращении, ни в найденных нормах; в тексте есть метка маскирования, например `[ФИО]`. |
+| Тип | Запись в состояние. Код вызов не повторяет. |
+| Поведение при отказе | Черновик, не прошедший проверку, не сохраняется. В ошибке сказано, что именно не так. После двух неудачных проверок обращение уходит человеку, а действие отправки закрывается. |
 
 ### 3.5 `appeal_send_reply`
 
-| Field | Value |
+| Поле | Значение |
 |---|---|
-| Name | `appeal_send_reply` |
-| Description | Asks to send the saved draft to the author of the appeal. This is an action with consequences. |
-| Arguments | `why` only. |
-| Not from the model | The recipient (author of the appeal of the session). The reply text (the saved draft). The salutation. The action id, the expiry time and the idempotency key. |
-| Result | In the loop: nothing is sent; the harness writes `pending` and returns the confirmation card to the operator. After the operator decides, the model gets the true outcome: `sent: true` with the masked recipient, or `sent: false` with the reason. |
-| Errors | `business_rule`: no draft; `needs_human` is true; this appeal already has a reply (from this session or from another session). `service_failure`: the send failed. |
-| Type | Action. Code never retries it. The idempotency key, the reply in `outbox` and the row in `cases` are written in one transaction: all rows or no rows. One appeal gets one reply. The action has no detached timeout, so a slow send cannot be reported as failed and then complete. |
-| Refusal behaviour | The action waits for a separate confirmation with the action id. A chat message «да, отправляй» is not a confirmation: it cancels the pending action. A wrong action id, a wrong operator or an expired action sends nothing. A second confirmation does not send again. |
+| Название | `appeal_send_reply` |
+| Описание | Запрашивает отправку сохранённого черновика автору обращения. Это действие с последствиями. |
+| Аргументы | Только `why`. |
+| Что не приходит от модели | Получатель (автор обращения текущей сессии). Текст ответа (сохранённый черновик). Приветствие. Идентификатор действия, срок его действия и ключ идемпотентности. |
+| Результат | В цикле агента ничего не отправляется: harness записывает `pending` и возвращает оператору карточку подтверждения. После решения оператора модель получает настоящий итог: `sent: true` с замаскированным получателем или `sent: false` с причиной. |
+| Ошибки | `business_rule`: нет черновика; `needs_human` равен true; на это обращение уже есть ответ (из этой или из другой сессии). `service_failure`: отправка не удалась. |
+| Тип | Действие. Код никогда его не повторяет. Ключ идемпотентности, ответ в `outbox` и строка в `cases` записываются одной транзакцией: либо все строки, либо ни одной. На одно обращение — один ответ. Отдельного таймаута у действия нет, поэтому медленная отправка не может быть засчитана как сбой, а потом всё-таки завершиться. |
+| Поведение при отказе | Действие ждёт отдельного подтверждения с идентификатором действия. Сообщение в чате «да, отправляй» подтверждением не считается: оно отменяет ожидающее действие. При неверном идентификаторе, чужом операторе или истёкшем сроке ничего не отправляется. Повторное подтверждение не отправляет ответ второй раз. |
 
 ### 3.6 `appeal_escalate`
 
-| Field | Value |
+| Поле | Значение |
 |---|---|
-| Name | `appeal_escalate` |
-| Description | Gives the appeal to a person. Use it when `needs_human` is true, when the norms are not found, when the subject is not clear, or when a tool does not work after a retry. |
-| Arguments | `why`. `reason`: string, 10 to 300 characters. |
-| Not from the model | The appeal and the operator (from the session). The addressee (from the category). |
-| Result | `escalated`, `addressee`, `hint`. |
-| Errors | `invalid_arguments`: bad `reason` length. |
-| Type | Human. Code does not retry it. |
-| Refusal behaviour | The tool always accepts a valid call. After it, `needs_human` is true and `appeal_send_reply` is closed. |
+| Название | `appeal_escalate` |
+| Описание | Передаёт обращение человеку. Вызывается, когда `needs_human` равен true, когда нормы не найдены, когда предмет обращения неясен или когда инструмент не работает и после повтора. |
+| Аргументы | `why`. `reason`: строка от 10 до 300 символов. |
+| Что не приходит от модели | Обращение и оператор (из сессии). Адресат (по категории). |
+| Результат | `escalated`, `addressee`, `hint`. |
+| Ошибки | `invalid_arguments`: недопустимая длина `reason`. |
+| Тип | Передача человеку. Код вызов не повторяет. |
+| Поведение при отказе | Корректный вызов инструмент принимает всегда. После него `needs_human` равен true, а `appeal_send_reply` закрыт. |
 
-## 4. Errors
+## 4. Ошибки
 
-A tool never raises an exception into the loop. Each error goes back to the model as data:
+Инструмент никогда не выбрасывает исключение в цикл агента. Любая ошибка возвращается модели как данные:
 
 ```json
 {"error": {"type": "business_rule", "message": "Нет сохранённого черновика.", "hint": "Сначала вызовите appeal_save_draft."}}
 ```
 
-| Type | When | Does code retry? | What the model gets |
+| Тип | Когда возникает | Повторяет ли код? | Что получает модель |
 |---|---|---|---|
-| `invalid_arguments` | Pydantic validation fails, the JSON is bad or the tool name is unknown | No | What is wrong and what is permitted |
-| `not_found` | The appeal is not in the store | No | A hint to tell the operator |
-| `no_rights` | Reserved for the service layer | No | No details |
-| `service_failure` | Timeout, exception, answer in an unknown format | Read tools: 2 times (0.5 s, 1 s). Other tools: no | A hint to retry one time, then to call `appeal_escalate` |
-| `rate_limit` | Reserved for the service layer | No | A hint to wait |
-| `business_rule` | A guard refuses the call | No | The rule and the correct next step |
+| `invalid_arguments` | Не прошла валидация Pydantic, испорчен JSON или неизвестно имя инструмента | Нет | Что не так и что допустимо |
+| `not_found` | Обращения нет в хранилище | Нет | Подсказка: сообщить оператору |
+| `no_rights` | Зарезервирован для сервисного слоя | Нет | Без подробностей |
+| `service_failure` | Таймаут, исключение, ответ в неизвестном формате | Инструменты чтения: 2 раза (через 0.5 с и 1 с). Остальные: нет | Подсказка: повторить один раз, затем вызвать `appeal_escalate` |
+| `rate_limit` | Зарезервирован для сервисного слоя | Нет | Подсказка: подождать |
+| `business_rule` | Вызов отклонило правило в коде | Нет | Правило и верный следующий шаг |
 
-The model does not get a stack trace. The trace stores the error type and the message.
+Stack trace модель не получает. В трассировке сохраняются тип ошибки и сообщение.
 
-## 5. What the code decides
+## 5. Что решает код
 
-| Field | Rule |
+| Поле | Правило |
 |---|---|
-| `addressee` | The routing table in `data/categories.yaml`: one department for each category. |
-| `due_date` | Received date plus 30 days (59-ФЗ, article 12, part 1). For the category `outside_fns`: received date plus 7 days, the term to forward the appeal (59-ФЗ, article 8, part 3). The code takes the received date as the registration date. |
-| `needs_human` | True if one of these is true: confidence is `low`; the category is `other`, `outside_fns` or `complaint`; the appeal has no return address or no surname of the author (59-ФЗ, article 11, part 1); the draft check failed two times; a limit stopped the run; the send failed; the agent called `appeal_escalate`. |
-| Salutation | Code adds «Уважаемый(ая) …!» with the real name at send time. |
-| Confirmation card | Code builds it from the state: masked recipient, category, priority, due date, full draft, sources. |
+| `addressee` | Таблица маршрутизации в `data/categories.yaml`: одно подразделение на каждую категорию. |
+| `due_date` | Дата поступления плюс 30 дней (59-ФЗ, статья 12, часть 1). Для категории `outside_fns` — дата поступления плюс 7 дней: это срок переадресации обращения (59-ФЗ, статья 8, часть 3). Датой регистрации код считает дату поступления. |
+| `needs_human` | Равен true, если выполнено хотя бы одно условие: уверенность `low`; категория `other`, `outside_fns` или `complaint`; в обращении нет адреса для ответа или фамилии автора (59-ФЗ, статья 11, часть 1); черновик дважды не прошёл проверку; прогон остановлен лимитом; отправка не удалась; агент вызвал `appeal_escalate`. |
+| Приветствие | При отправке код добавляет «Уважаемый(ая) …!» с настоящим именем. |
+| Карточка подтверждения | Код собирает её из состояния: замаскированный получатель, категория, приоритет, срок ответа, полный текст черновика, источники. |
 
-The categories are in `data/categories.yaml`: 13 categories from the 91 FNS topic codes in `data/topics.csv`, plus `outside_fns`, `not_an_appeal` and `other`. Each FNS code maps to one category.
+Категории описаны в `data/categories.yaml`: 13 категорий, составленных из 91 кода тематик ФНС из `data/topics.csv`, плюс `outside_fns`, `not_an_appeal` и `other`. Каждый код ФНС отнесён к одной категории.
 
-## 6. Limits
+## 6. Лимиты
 
-The limits are in code. The values come from the environment.
+Лимиты заданы в коде. Значения берутся из переменных окружения.
 
-| Limit | Default | Result when reached |
+| Лимит | По умолчанию | Что происходит при срабатывании |
 |---|---|---|
-| Model steps in one request (`MAX_STEPS`) | 8 | The run stops, `needs_human` becomes true |
-| Tokens in one request (`MAX_TOKENS_PER_REQUEST`) | 40000 | The same |
-| Time for one request (`REQUEST_TIMEOUT_S`) | 45 s | The same |
-| Time for one model call (`MODEL_TIMEOUT_S`) | 20 s | After a timeout: the fallback provider. With no fallback provider left: one more attempt on the same provider. After an HTTP 5xx, a connection error or a reply in a wrong form: one retry, then the fallback provider. Then an error result. All attempts stay inside `REQUEST_TIMEOUT_S`. |
-| The same call with the same arguments (`why` is not compared) | 3 times in a row | The third call does not run, the run stops, `needs_human` becomes true |
-| Time for one tool call | 5 s | `service_failure` |
-| Searches in one request | 3 | `business_rule` with a hint: write the draft or call `appeal_escalate` |
-| Operator message (`MAX_MESSAGE_CHARS`) | 2000 characters | Error result `message_too_long` |
-| Pending action (`PENDING_TTL_S`) | 600 s | The action is cancelled |
+| Шаги модели за один запрос (`MAX_STEPS`) | 8 | Прогон останавливается, `needs_human` становится true |
+| Токены за один запрос (`MAX_TOKENS_PER_REQUEST`) | 40000 | То же |
+| Время на один запрос (`REQUEST_TIMEOUT_S`) | 45 с | То же |
+| Время на один вызов модели (`MODEL_TIMEOUT_S`) | 20 с | После таймаута — резервный провайдер. Если резервного провайдера не осталось — ещё одна попытка на том же провайдере. После HTTP 5xx, ошибки соединения или ответа неверного формата — один повтор, затем резервный провайдер. Дальше — результат с ошибкой. Все попытки укладываются в `REQUEST_TIMEOUT_S`. |
+| Один и тот же вызов с теми же аргументами (`why` не сравнивается) | 3 раза подряд | Третий вызов не выполняется, прогон останавливается, `needs_human` становится true |
+| Время на один вызов инструмента | 5 с | `service_failure` |
+| Поиски за один запрос | 3 | `business_rule` с подсказкой: написать черновик или вызвать `appeal_escalate` |
+| Сообщение оператора (`MAX_MESSAGE_CHARS`) | 2000 символов | Результат с ошибкой `message_too_long` |
+| Ожидающее действие (`PENDING_TTL_S`) | 600 с | Действие отменяется |
 
-The hidden reasoning of `z-ai/glm-5.3` makes one call slow: 11 to 27 s with the default request, 2 to 8 s with `"reasoning": {"effort": "low"}`. So `.env.example` sets low effort in `LLM_EXTRA_BODY`, a JSON object that the client adds to the request body. The trace then has no long hidden reasoning, so each tool call has the required argument `why`, and the trace keeps it as the reason of the call.
+Скрытые рассуждения `z-ai/glm-5.3` замедляют вызов: 11–27 с при запросе по умолчанию и 2–8 с при `"reasoning": {"effort": "low"}`. Поэтому в `.env.example` низкий уровень рассуждений задан через `LLM_EXTRA_BODY` — JSON-объект, который клиент добавляет в тело запроса. Длинных скрытых рассуждений в трассировке при этом нет, поэтому у каждого вызова инструмента есть обязательный аргумент `why`, и трассировка хранит его как причину вызова.
 
-## 7. Error scenarios
+## 7. Сценарии ошибок
 
-| Scenario | What the agent does |
+| Сценарий | Что делает агент |
 | --- | --- |
-| Search timeout, one time | Code retries the read tool. The model does not see the failure. The trace shows two attempts. |
-| Search timeout after all retries | The model gets `service_failure` with a hint and calls the tool again. |
-| Search does not come back | The model calls `appeal_escalate`. No draft, no reply. |
-| Search finds nothing | The result has `found: 0` and a hint. The model changes the query or uses `wide: true`. A draft with no found source is refused. |
-| A tool returns garbage | The answer in an unknown format becomes `service_failure`. |
-| Bad arguments from the model | `invalid_arguments` with what is wrong and what is permitted. The model corrects the call. |
-| Tools in the wrong order | `business_rule` with the correct next step. |
-| Draft with a link, an unknown source or an unknown amount | The draft is not saved. After two failures the appeal goes to a person. |
-| Send with no draft, or when a person must decide | `business_rule`. Nothing is sent. |
-| Confirmation with a wrong action id, by a different operator, or too late | Error result. Nothing is sent. |
-| Second confirmation | The reply is not sent again. |
-| The send fails after the operator confirms | No row is written. The reply is not sent again. The appeal goes to a person. |
-| Two sessions for one appeal | The second send is refused. The appeal has one reply. |
-| The process stops after the send and before the state is saved | A repeat confirmation sees the reply in `outbox`, repairs the state and sends nothing. |
-| The process stops during a tool call | The next request closes the open tool call with `service_failure`, so the model input stays valid. |
-| Appeal with no return address | `needs_human` is true. The send action is closed. |
-| Appeal outside the tax service, complaint about officials, unclear appeal | `needs_human` is true. The agent calls `appeal_escalate`. |
-| The model repeats the same call | The loop guard stops the run on the third call. |
-| Step, token or time limit | The run stops. The appeal goes to a person. |
-| The model provider does not answer or sends a reply in a wrong form | Retry or the fallback provider. Then an error result with the code `model_unavailable`. The session stays usable. |
+| Таймаут поиска, один раз | Код повторяет вызов инструмента чтения. Модель сбоя не видит. В трассировке видны две попытки. |
+| Таймаут поиска после всех повторов | Модель получает `service_failure` с подсказкой и вызывает инструмент ещё раз. |
+| Поиск так и не заработал | Модель вызывает `appeal_escalate`. Ни черновика, ни ответа. |
+| Поиск ничего не нашёл | В результате `found: 0` и подсказка. Модель меняет запрос или указывает `wide: true`. Черновик без найденного источника не принимается. |
+| Инструмент вернул мусор | Ответ в неизвестном формате превращается в `service_failure`. |
+| Неверные аргументы от модели | `invalid_arguments` с пояснением, что не так и что допустимо. Модель исправляет вызов. |
+| Инструменты вызваны не в том порядке | `business_rule` с верным следующим шагом. |
+| Черновик со ссылкой, с неизвестным источником или с суммой, которой нет в данных | Черновик не сохраняется. После двух неудач обращение уходит человеку. |
+| Отправка без черновика или когда решать должен человек | `business_rule`. Ничего не отправляется. |
+| Подтверждение с неверным идентификатором действия, от другого оператора или слишком поздно | Результат с ошибкой. Ничего не отправляется. |
+| Повторное подтверждение | Ответ не отправляется второй раз. |
+| Отправка не удалась после подтверждения оператора | Ни одна строка не записывается. Повторно ответ не отправляется. Обращение уходит человеку. |
+| Две сессии по одному обращению | Вторая отправка отклоняется. У обращения один ответ. |
+| Процесс остановился после отправки, но до сохранения состояния | Повторное подтверждение видит ответ в `outbox`, восстанавливает состояние и ничего не отправляет. |
+| Процесс остановился во время вызова инструмента | Следующий запрос закрывает незавершённый вызов результатом `service_failure`, чтобы история сообщений для модели оставалась корректной. |
+| Обращение без адреса для ответа | `needs_human` равен true. Действие отправки закрыто. |
+| Обращение не по компетенции ФНС, жалоба на должностных лиц, неясное обращение | `needs_human` равен true. Агент вызывает `appeal_escalate`. |
+| Модель повторяет один и тот же вызов | Защита от зацикливания останавливает прогон на третьем вызове. |
+| Лимит шагов, токенов или времени | Прогон останавливается. Обращение уходит человеку. |
+| Провайдер модели не отвечает или присылает ответ неверного формата | Повтор или резервный провайдер. Затем результат с ошибкой `model_unavailable`. Сессией можно пользоваться дальше. |
 
-## 8. State and trace
+## 8. Состояние и трассировка
 
-The state is one JSON document for each session in SQLite. The harness saves it after each model reply and each tool result.
-Fields: `session_id`, `operator_id`, `appeal_id`, `status` (`idle`, `needs_confirmation`, `needs_human`, `done`), `messages`, `step`, `tokens_in`, `tokens_out`, `cost_usd`, `card`, `retrieved`, `appeal_was_read`, `pending`, `done_keys`, `flags`, `version`.
+Состояние — один JSON-документ на сессию в SQLite. Harness сохраняет его после каждого ответа модели и каждого результата инструмента.
+Поля: `session_id`, `operator_id`, `appeal_id`, `status` (`idle`, `needs_confirmation`, `needs_human`, `done`), `messages`, `step`, `tokens_in`, `tokens_out`, `cost_usd`, `card`, `retrieved`, `appeal_was_read`, `pending`, `done_keys`, `flags`, `version`.
 
-Facts that an action depends on are fields, not text in the history: the confirmation is the field `pending`, the found documents are the field `retrieved`, the triage and the draft are in `card`.
+Факты, от которых зависит действие, хранятся в полях, а не в тексте истории: подтверждение — поле `pending`, найденные документы — поле `retrieved`, классификация и черновик — в `card`.
 
-The trace has one row for each step: time, request id, session id, step, kind (`model`, `tool`, `guard`, `confirm`, `limit`), name, input, output, reasoning text (a model row: the hidden reasoning, else the text that came with the tool calls, else the `why` of its calls; a tool, guard or pending row: the `why` of the call), tokens in and out, cost, duration, error. Personal data is masked. `make chat` prints the trace during the run. `make trace` prints the trace of the last session. The tab «Трассировка» of the interface shows the same rows.
+В трассировке одна строка на каждый шаг: время, идентификатор запроса, идентификатор сессии, шаг, тип (`model`, `tool`, `guard`, `confirm`, `limit`), название, вход, выход, текст рассуждения, входные и выходные токены, стоимость, длительность, ошибка.
+Откуда берётся текст рассуждения: для строки модели — скрытое рассуждение, если его нет — текст, пришедший вместе с вызовами инструментов, а если нет и его — `why` этих вызовов; для строки инструмента, защиты или ожидающего действия — `why` вызова.
+Персональные данные замаскированы. `make chat` печатает трассировку по ходу работы, `make trace` — трассировку последней сессии. Те же строки показывает вкладка «Трассировка» в интерфейсе.

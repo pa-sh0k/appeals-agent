@@ -1,14 +1,14 @@
-# Operator interface
+# Интерфейс оператора
 
-A single-page app for the operator: Vite, React 19, TypeScript, Tailwind CSS v4, components from BoardUI (https://www.boardui.com).
-The text in the interface is Russian.
+Одностраничное приложение для оператора: Vite, React 19, TypeScript, Tailwind CSS v4, компоненты BoardUI (https://www.boardui.com).
+Тексты в интерфейсе — на русском.
 
-- **Build:** `make ui` (Node 24) writes `web/dist`. Then `make run` serves the page at `http://localhost:8000/`. `docker compose up` builds it in a Node stage.
-- **Development:** `make run` in one terminal, `cd web && npm install && npm run dev` in another. Open `http://localhost:5173/`.
+- **Сборка:** `make ui` (нужен Node 24) собирает `web/dist`. После этого `make run` отдаёт страницу по адресу `http://localhost:8000/`. `docker compose up` собирает её на отдельном этапе с Node.
+- **Разработка:** в одном терминале `make run`, в другом — `cd web && npm install && npm run dev`. Откройте `http://localhost:5173/`.
 
-| File | Screen |
+| Файл | Экран |
 |---|---|
-| `src/Queue.tsx` | The queue: counters and a table of the appeals |
-| `src/Appeal.tsx` | One appeal: the masked text, the card, the draft with its sources, the dialogue and the confirmation card |
-| `src/Trace.tsx` | The tab «Трассировка»: each step of the agent with tokens and cost |
-| `src/api.ts` | The requests to the service |
+| `src/Queue.tsx` | Очередь: счётчики и таблица обращений |
+| `src/Appeal.tsx` | Одно обращение: замаскированный текст, карточка обращения, черновик с источниками, диалог и карточка подтверждения |
+| `src/Trace.tsx` | Вкладка «Трассировка»: каждый шаг агента с токенами и стоимостью |
+| `src/api.ts` | Запросы к сервису |

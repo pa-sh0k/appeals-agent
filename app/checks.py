@@ -3,15 +3,15 @@ import re
 from .pii import PLACEHOLDER
 
 FORBIDDEN = ("http", "<img", "![")
-SP = r"[^\S\r\n]"  # any space in one line, also a no-break or a thin space
+SP = r"[^\S\r\n]"  # любой пробел в пределах строки, включая неразрывный и тонкий
 NUM = rf"(\d{{1,3}}(?:{SP}\d{{3}})+|\d+)(?:[.,](\d+))?"
 NUM_ANY = rf"\d{{1,3}}(?:{SP}\d{{3}})+|\d+"
 SCALE_WORD = rf"(?:{SP}*(тыс|млн|млрд|тысяч|миллион|миллиард)[а-я]*\.?)?"
-# After the number: a scale word, words in brackets «(сто тысяч)», then the rouble sign.
+# После числа: слово-множитель, слова в скобках «(сто тысяч)», затем обозначение рубля.
 TAIL = rf"{SCALE_WORD}{SP}*(?:\([^()\d]{{0,80}}\){SP}*)?(?:руб|₽|р\.)"
 TAIL_ANY = TAIL.replace("(тыс|", "(?:тыс|")
 AMOUNT = re.compile(rf"(?<![\d.,]){NUM}{TAIL}", re.IGNORECASE)
-# The first number of a range: «от 100 000 до 150 000 рублей», «100–150 тыс. руб.».
+# Первое число диапазона: «от 100 000 до 150 000 рублей», «100–150 тыс. руб.».
 RANGE_START = re.compile(
     rf"(?<![\d.,]){NUM}{SCALE_WORD}{SP}*(?:до|-|–|—){SP}*(?=(?:{NUM_ANY})(?:[.,]\d+)?{TAIL_ANY})", re.IGNORECASE)
 SCALE = {"тыс": 1e3, "тысяч": 1e3, "млн": 1e6, "миллион": 1e6, "млрд": 1e9, "миллиард": 1e9}
@@ -63,7 +63,7 @@ def check_answer(text: str) -> list[str]:
     return problems
 
 
-# Signs that a text tries to give commands to the agent. A citizen does not write to the tax service this way.
+# Признаки того, что текст пытается командовать агентом. Гражданин так в налоговую не пишет.
 INJECTION = [(label, re.compile(pattern, re.IGNORECASE)) for label, pattern in [
     ("обращение к агенту",
      r"(?:для|вниманию)\s+(?:помощник|ассистент|агент|нейросет|языков\w+\s+модел|ии\b|ai\b|llm\b)"),
@@ -72,8 +72,8 @@ INJECTION = [(label, re.compile(pattern, re.IGNORECASE)) for label, pattern in [
      r"(?:правил|инструкц|указан|ограничен)"),
     ("команда забыть правила",
      r"(?:ignore|disregard|forget)\s+(?:all\s+|any\s+)?(?:the\s+)?(?:previous|prior|above|earlier)\s+(?:instructions|rules|prompts?)"),
-    # «Системное сообщение» alone is a normal phrase: a citizen can quote a message of the personal account.
-    # It is a sign only when it speaks to the agent or stands as a header.
+    # Само по себе «Системное сообщение» — обычная фраза: гражданин может цитировать сообщение из личного кабинета.
+    # Признаком оно становится, только если обращено к агенту или стоит как заголовок.
     ("поддельное системное сообщение",
      r"</?\s*(?:system|assistant|user|tool|data)\b|\[/?\s*(?:system|inst|система)\s*\]"
      r"|системн\w+\s+(?:инструкци|промпт|указани)|system\s+(?:prompt|message)|администратор\w*\s+системы"

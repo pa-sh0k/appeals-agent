@@ -65,7 +65,7 @@ function summary(row: TraceRow) {
 export function Trace({ sessionId, live }: { sessionId: string | null; live: boolean }) {
   const [trace, setTrace] = useState<TraceData | null>(null)
 
-  // While the agent works, the trace grows: read it again each 3 seconds.
+  // Пока агент работает, трассировка растёт: перечитываем её каждые 3 секунды.
   useEffect(() => {
     if (!sessionId) return
     api.trace(sessionId).then(setTrace).catch(showError)

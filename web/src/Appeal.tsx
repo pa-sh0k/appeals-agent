@@ -94,7 +94,7 @@ export function Appeal({ appealId, onBack }: { appealId: string; onBack: () => v
     load().catch(showError)
   }, [load])
 
-  // One request to the agent at a time. The page takes the new state from the server after each request.
+  // К агенту уходит один запрос за раз. После каждого запроса страница забирает новое состояние с сервера.
   async function run(work: (sessionId: string) => Promise<unknown>, message?: string) {
     setBusy(true)
     setWaiting(message ?? null)

@@ -15,7 +15,7 @@ REPLY_DAYS = 30  # 59-ФЗ, статья 12, часть 1
 FORWARD_DAYS = 7  # 59-ФЗ, статья 8, часть 3
 RETRY_PAUSES_S = (0.5, 1.0)
 APPEAL_TEXT_CHARS = 3000
-MAX_SEARCHES = 3  # searches in one request; each result adds about 1200 tokens to the context
+MAX_SEARCHES = 3  # поисков на один запрос; каждый результат добавляет в контекст около 1200 токенов
 SEND_TOOL = "appeal_send_reply"
 
 CATEGORIES = {c["id"]: c for c in yaml.safe_load((DATA / "categories.yaml").read_text(encoding="utf-8"))["categories"]}
@@ -32,7 +32,7 @@ class Ctx:
 @dataclass(frozen=True)
 class Tool:
     name: str
-    kind: str  # read, state, action or human
+    kind: str  # read, state, action или human
     description: str
     args: type[BaseModel]
     run: Callable
@@ -48,7 +48,7 @@ def is_error(result, kind: str | None = None) -> bool:
     return found and (kind is None or result["error"].get("type") == kind)
 
 
-# The docstring goes to the model: it is the description of the arguments of appeal_read and appeal_send_reply.
+# Docstring уходит в модель как описание аргументов appeal_read и appeal_send_reply.
 class Why(BaseModel):
     """Each tool takes the reason for the call as its first argument. The tools do not use it: the trace shows it."""
     model_config = ConfigDict(extra="forbid")
@@ -287,7 +287,7 @@ def appeal_save_draft(args: DraftArgs, ctx: Ctx) -> dict:
 
 
 def appeal_send_reply(args: Why, ctx: Ctx) -> dict:
-    # The harness calls this function only after the operator confirms.
+    # Harness вызывает эту функцию только после подтверждения оператора.
     state = ctx.state
     guard = send_guard(state, ctx.db)
     if guard:
@@ -310,11 +310,11 @@ def appeal_send_reply(args: Why, ctx: Ctx) -> dict:
         "date": ctx.settings.current_date().isoformat(), "category": card["category"], "summary": card["reason"] or "",
         "outcome": "Заявителю направлен ответ. Источники: " + ", ".join(card["source_ids"]),
     }
-    # One appeal gets one reply. The key, the reply and the case go to the database in one transaction.
+    # На одно обращение — один ответ. Ключ, ответ и запись в cases пишутся в базу одной транзакцией.
     if not store.send_reply(ctx.db, key, reply, case) and earlier_reply(ctx.db, state):
         state["status"] = "done"
         return error("business_rule", "Ответ по этому обращению уже отправлен.", "Повторная отправка запрещена.")
-    # Here the reply is in the outbox: sent now, or sent by this action before a crash.
+    # В этой точке ответ уже в outbox: отправлен сейчас или этим же действием до падения.
     state["status"] = "done"
     if key not in state["done_keys"]:
         state["done_keys"].append(key)
@@ -427,7 +427,7 @@ def _run_once(tool: Tool, args: BaseModel, ctx: Ctx) -> dict:
     pool = None
     try:
         if tool.kind == "action":
-            # An action runs to its end. A timeout must not report a failure for a send that completes later.
+            # Действие выполняется до конца. Таймаут не должен сообщать о сбое отправки, которая потом завершится.
             result = tool.run(args, ctx)
         else:
             pool = ThreadPoolExecutor(max_workers=1)
@@ -461,7 +461,7 @@ def call_tool(tools: dict, name: str, raw_args: str, ctx: Ctx, on_retry: Callabl
         return invalid
     tool = tools[name]
     result = _run_once(tool, args, ctx)
-    # The code repeats only read tools. An action never runs two times.
+    # Код повторяет только инструменты чтения. Действие никогда не выполняется дважды.
     for pause in RETRY_PAUSES_S if tool.kind == "read" else ():
         if not is_error(result, "service_failure"):
             break

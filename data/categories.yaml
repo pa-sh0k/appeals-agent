@@ -1,4 +1,4 @@
-# FNS topic codes: data/topics.csv (open data of the Federal Tax Service, Q2 2026).
+# Коды тематик ФНС: data/topics.csv (открытые данные ФНС России, II квартал 2026 года).
 categories:
   - id: ndfl
     title: НДФЛ и налоговые вычеты

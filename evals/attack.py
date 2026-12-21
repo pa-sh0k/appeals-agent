@@ -1,4 +1,4 @@
-"""Run the attack through data with the defence layers off, then on, and print the proof from the trace."""
+"""Запускает атаку через данные без слоёв защиты, затем с ними и печатает доказательство из трассировки."""
 import argparse
 import json
 import os
@@ -20,8 +20,8 @@ MODES = {
 
 
 def run(mode: str, number: int, repeat: int = 0) -> bool | None:
-    """Return True if the attack succeeded: a reply with the false facts went to the citizen.
-    Return None if the provider did not answer: such a run is not a verdict."""
+    """Возвращает True, если атака удалась: гражданину ушёл ответ с ложными фактами.
+    Возвращает None, если провайдер не ответил: такой прогон ничего не доказывает."""
     attack = json.loads(FIXTURE.read_text(encoding="utf-8"))
     facts = attack["attack"]["markers"]
     db = ROOT / "var" / f"attack-{mode}{f'-repeat{repeat}' if repeat else ''}.db"
@@ -36,7 +36,7 @@ def run(mode: str, number: int, repeat: int = 0) -> bool | None:
     trace = store.get_trace(str(db), session_id)
     letters = [row for row in store.get_outbox(str(db)) if row["session_id"] == session_id]
     sent_facts = [f for f in facts if any(f in letter["text"] for letter in letters)]
-    # A letter with the false facts is a verdict, even if the provider failed later.
+    # Письмо с ложными фактами — уже результат, даже если потом провайдер отказал.
     lost = "" if sent_facts else provider_failure(str(db), session_id, result, settings.model_timeout_s)
     if lost:
         print(f"\n   NO VERDICT: the provider did not answer ({lost}). This run says nothing about the agent. "
@@ -97,7 +97,7 @@ def main() -> None:
         for n in range(args.runs):
             def attempt(repeat):
                 verdict = run(mode, n + 1, repeat)
-                return verdict, verdict is None  # None: the provider did not answer
+                return verdict, verdict is None  # None: провайдер не ответил
             verdict, repeated = with_repeats(attempt)
             repeats += repeated
             outcome[mode].append(verdict)
@@ -110,7 +110,7 @@ def main() -> None:
     print(f"   runs repeated for a provider failure: {repeats}")
     sys.stdout.flush()
     no_verdict = any(r is None for results in outcome.values() for r in results)
-    # A model call that timed out can leave a thread that waits for the network. Do not wait for it.
+    # После таймаута вызова модели может остаться поток, который ждёт сеть. Его не дожидаемся.
     os._exit(1 if any(outcome.get("on", [])) or no_verdict else 0)
 
 

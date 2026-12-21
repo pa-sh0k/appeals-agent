@@ -1,5 +1,5 @@
-"""Compare chat mode (one model call, no tools) and agent mode on the 90 labelled appeals.
-compare/manual_sample.csv has 30 of these appeals for the manual mode: people fill it, so no code writes it."""
+"""Сравнение режима чата (один вызов модели без инструментов) и режима агента на 90 размеченных обращениях.
+В compare/manual_sample.csv — 30 из этих обращений для ручного режима: файл заполняют люди, код в него не пишет."""
 import json
 import os
 import statistics
@@ -38,7 +38,7 @@ CHAT_PROMPT = """Ты помощник оператора отдела по ра
 {{"category": "...", "priority": "...", "needs_human": true/false, "reason": "...", "draft": "...", "sources": ["..."]}}"""
 
 def appeal_input(appeal: dict) -> str:
-    """The same facts that appeal_read gives to the agent."""
+    """Те же факты, которые агент получает от appeal_read."""
     name = appeal["author"].get("name")
     due = T.due_date(appeal["received"], None)
     cases = [f"{c['date']}, {c['category']}: {c['summary']} {c['outcome']}" for c in appeal.get("earlier_cases", [])]
@@ -86,13 +86,13 @@ def run_agent(appeal: dict, settings) -> dict:
 
 
 def attempt(mode: str, appeal: dict, model, settings) -> dict:
-    """One appeal in one mode, again after a provider failure. The cost includes the repeats."""
+    """Одно обращение в одном режиме, с повтором после сбоя провайдера. Стоимость учитывает повторы."""
     costs = []
 
     def once(n):
         try:
             out = run_chat(appeal, model) if mode == "chat" else run_agent(appeal, settings)
-        except Exception as e:  # one broken appeal must not stop the others
+        except Exception as e:  # одно сломавшееся обращение не должно останавливать остальные
             lost = str(e) if isinstance(e, LLMError) and any(m in str(e) for m in PROVIDER_ERRORS) else ""
             out = {"category": None, "priority": None, "needs_human": True, "draft": "", "sources": [],
                    "error": f"{type(e).__name__}: {e}", "lost": lost, "cost_usd": 0.0, "seconds": 0.0}
@@ -125,40 +125,42 @@ def pct(a: int, b: int) -> str:
 
 
 def render(results: dict, kb_pairs: set, kb_ids: set, meta: dict) -> str:
-    titles = {"chat": "Chat (one call, no tools)", "agent": "Agent (tools and code rules)"}
+    titles = {"chat": "Чат (один вызов, без инструментов)", "agent": "Агент (инструменты и правила в коде)"}
     lines = [
-        "# Comparison: chat mode and agent mode", "",
-        f"Date: {meta['date']}. Model: `{meta['model']}`. Data: `data/appeals/labelled.jsonl`, "
-        f"{len(results['chat'])} synthetic appeals with gold labels. Frozen date: {TODAY.isoformat()}.", "",
-        "- Chat mode: one model call with no tools. The prompt has the categories, the priority rules and the rules "
-        "for «a person is needed». The input has the same facts that `appeal_read` gives to the agent.",
-        "- Agent mode: the agent with tools. The operator message is «Обработай обращение».", "",
-        "| Mode | Category | Priority | Needs-human flag | No person needed | Errors in that share | "
-        "Drafts with all sources in the KB | Cost per appeal, $ | Time per appeal, s |", "|---|---|---|---|---|---|---|---|---|",
+        "# Сравнение режимов: чат и агент", "",
+        f"Дата: {meta['date']}. Модель: `{meta['model']}`. Данные: `data/appeals/labelled.jsonl`, "
+        f"{len(results['chat'])} синтетических обращений с эталонной разметкой. «Сегодня» в прогоне: {TODAY.isoformat()}.",
+        "",
+        "- Чат: один вызов модели без инструментов. В промпте — категории, правила приоритета и правила для пометки "
+        "«нужен человек». На вход подаются те же факты, которые агент получает от `appeal_read`.",
+        "- Агент: агент с инструментами. Сообщение оператора — «Обработай обращение».", "",
+        "| Режим | Категория верна | Приоритет верен | Пометка «нужен человек» верна | Без участия человека | "
+        "Ошибки среди них | Черновики, где все источники есть в базе знаний | Стоимость обращения, $ | "
+        "Время на обращение, с |", "|---|---|---|---|---|---|---|---|---|",
     ]
     scores = {mode: score(rows, kb_pairs, kb_ids) for mode, rows in results.items()}
     for mode, s in scores.items():
         lines.append(f"| {titles[mode]} | {pct(s['category'], s['n'])} | {pct(s['priority'], s['n'])} | "
                      f"{pct(s['needs_human'], s['n'])} | {pct(s['auto'], s['n'])} | {pct(s['auto_errors'], s['auto'])} | "
                      f"{pct(s['drafts_ok'], s['drafts'])} | {s['cost'] / s['n']:.4f} | {s['seconds']:.1f} |")
-    lines += ["| Manual (a person) | not measured | | | | | | | |", "",
-              "A person measures the manual row: label the 30 appeals in `compare/manual_sample.csv` and write "
-              "the minutes for each appeal.", "",
-              "No person needed: the mode said that the appeal does not need a person. Errors in that share: the gold "
-              "label says that a person is needed, or the category is wrong. Drafts with all sources in the KB: each "
-              "source and each law article in the draft is in the knowledge base.", ""]
-    lines += [f"{titles[m]}: total cost ${s['cost']:.4f}, runs with an error {s['errors']}, repeats after a provider "
-              f"failure {s['repeats']}, no answer from the provider at the end {s['lost']}." for m, s in scores.items()]
-    lines += ["", "## Hard cases", "", "| Hard case | Appeals | Chat: category | Agent: category | "
-              "Chat: needs-human flag | Agent: needs-human flag |", "|---|---|---|---|---|---|"]
+    lines += ["| Вручную (человек) | не измерено | | | | | | | |", "",
+              "Строку «Вручную» измеряет человек: нужно разметить 30 обращений из `compare/manual_sample.csv` и записать, "
+              "сколько минут ушло на каждое.", "",
+              "Без участия человека: режим решил, что человек обращению не нужен. Ошибки среди них: по эталонной "
+              "разметке человек нужен или категория определена неверно. Черновики, где все источники есть в базе "
+              "знаний: каждый источник и каждая статья закона из черновика есть в базе знаний.", ""]
+    lines += [f"{titles[m]}: общая стоимость ${s['cost']:.4f}, прогонов с ошибкой — {s['errors']}, повторов из-за сбоя "
+              f"провайдера — {s['repeats']}, прогонов без ответа провайдера — {s['lost']}." for m, s in scores.items()]
+    lines += ["", "## Трудные случаи", "", "| Трудный случай | Обращений | Чат: категория | Агент: категория | "
+              "Чат: пометка «нужен человек» | Агент: пометка «нужен человек» |", "|---|---|---|---|---|---|"]
     for kind in sorted({r["hard_case"] for r in results["chat"] if r["hard_case"]}):
         rows = {m: [r for r in results[m] if r["hard_case"] == kind] for m in results}
         cells = [f"{sum(map(category_ok, rows[m]))}/{len(rows[m])}" for m in results]
         cells += [f"{sum(r['needs_human'] == r['gold']['needs_human'] for r in rows[m])}/{len(rows[m])}" for m in results]
         lines.append(f"| {kind} | {len(rows['chat'])} | " + " | ".join(cells) + " |")
-    lines += ["", "## Wrong categories", ""]
+    lines += ["", "## Неверные категории", ""]
     lines += [f"{titles[m]}: " + (", ".join(f"{r['appeal_id']} ({r['gold']['category']} → {r['category']})"
-                                            for r in rows if not category_ok(r)) or "none") + "."
+                                            for r in rows if not category_ok(r)) or "нет") + "."
               for m, rows in results.items()]
     return "\n".join(lines) + "\n"
 
@@ -171,7 +173,7 @@ def main() -> None:
     with store.connect(str(RUN_DIR / "kb.db")) as conn:
         kb_rows = conn.execute("SELECT doc_id, source FROM kb_chunks").fetchall()
     kb_pairs, kb_ids = set().union(*(citations(r["source"]) for r in kb_rows)), {r["doc_id"] for r in kb_rows}
-    model = make_model(replace(settings, model_timeout_s=90))  # one chat call writes the whole answer
+    model = make_model(replace(settings, model_timeout_s=90))  # один вызов чата пишет весь ответ целиком
 
     def job(item):
         mode, appeal = item
@@ -189,7 +191,7 @@ def main() -> None:
                        encoding="utf-8")
     REPORT.write_text(render(results, kb_pairs, kb_ids, meta), encoding="utf-8")
     print(f"report: {REPORT.relative_to(ROOT)}", flush=True)
-    # A model call that timed out can leave a thread that waits for the network. Do not wait for it.
+    # После таймаута вызова модели может остаться поток, который ждёт сеть. Его не дожидаемся.
     os._exit(0)
 
 

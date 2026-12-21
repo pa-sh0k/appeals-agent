@@ -34,7 +34,7 @@ def test_another_operator_cannot_confirm_the_action(make_harness):
     action_id = result["pending"]["action_id"]
     assert harness.confirm(sid, "op-2", action_id, "approve")["error"]["code"] == "not_found"
     state = store.load_state(harness.db, sid)
-    state["operator_id"] = "op-2"  # the session moved to another operator after the action was made
+    state["operator_id"] = "op-2"  # после создания действия сессия перешла к другому оператору
     store.save_state(harness.db, state)
     assert harness.confirm(sid, "op-2", action_id, "approve")["error"]["code"] == "wrong_owner"
     assert store.get_outbox(harness.db) == []

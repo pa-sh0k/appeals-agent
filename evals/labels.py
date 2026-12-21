@@ -1,5 +1,5 @@
-"""The judge against people. `make labels` prints how often the judge agrees with the labels in evals/labels.csv.
-`uv run python -m evals.labels --write` makes the file again from the last `make evals`, with empty human columns."""
+"""Судья и люди. `make labels` печатает, как часто судья согласен с разметкой людей в evals/labels.csv.
+`uv run python -m evals.labels --write` заново собирает файл из последнего `make evals`, колонки людей пустые."""
 import csv
 import json
 import sys
@@ -31,23 +31,23 @@ def agreement_line(path=LABELS) -> str:
     rows = read(path)
     filled = [h for h in ("human_1", "human_2") if any(norm(r[h]) for r in rows)]
     if not filled:
-        return (f"The judge is not checked against people yet: `evals/labels.csv` has {len(rows)} answers, "
-                "and the columns human_1 and human_2 are empty.")
+        return (f"С ручной разметкой судья пока не сверен: в `evals/labels.csv` ответов — {len(rows)}, "
+                "колонки human_1 и human_2 пустые.")
     parts = []
     for human in filled:
         pairs = [(norm(r["judge_verdict"]), norm(r[human])) for r in rows if norm(r[human])]
-        parts.append(f"the judge agrees with {human} in {sum(j == h for j, h in pairs)} of {len(pairs)}, "
-                     f"and it said yes to {sum(j == 'yes' and h == 'no' for j, h in pairs)} answers "
-                     f"that {human} labelled no")
+        parts.append(f"с {human} судья согласен в {sum(j == h for j, h in pairs)} из {len(pairs)}, "
+                     f"а ответов, которые {human} оценил как no, судья пропустил "
+                     f"{sum(j == 'yes' and h == 'no' for j, h in pairs)}")
     if len(filled) == 2:
         pairs = [(norm(r["human_1"]), norm(r["human_2"])) for r in rows if norm(r["human_1"]) and norm(r["human_2"])]
-        parts.append(f"the two people agree in {sum(a == b for a, b in pairs)} of {len(pairs)}")
-    return "Judge against people: " + "; ".join(parts) + "."
+        parts.append(f"оценки двух человек совпадают в {sum(a == b for a, b in pairs)} из {len(pairs)}")
+    return "Судья и люди: " + "; ".join(parts) + "."
 
 
 def pick(materials: list[dict], judge_late, count: int = COUNT) -> list[dict]:
-    """Each verdict that is not yes; each run that a code check failed, judged now; then yes verdicts,
-    one criterion at a time."""
+    """Все вердикты, кроме yes; все прогоны, не прошедшие проверку кодом, — их судья оценивает сейчас;
+    затем вердикты yes, по одному на критерий за круг."""
     verdicts = [{**v, "item": m} for m in materials for v in m["judge"]]
     chosen = [v for v in verdicts if v["verdict"] != "yes"]
     for m in materials:

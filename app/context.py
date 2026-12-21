@@ -31,7 +31,7 @@ DATA_RULE = next(line for line in SYSTEM_PROMPT.splitlines() if line.startswith(
 
 
 def estimate_tokens(messages: list[dict]) -> int:
-    return sum(len(json.dumps(m, ensure_ascii=False)) for m in messages) // 3  # about 3 characters for one token
+    return sum(len(json.dumps(m, ensure_ascii=False)) for m in messages) // 3  # примерно 3 символа на токен
 
 
 def card_note(state: dict) -> str:
@@ -73,9 +73,9 @@ def build_context(state: dict, settings) -> list[dict]:
                 out["content"] = message["note"] + "\n" + message["content"]
             rendered.append(out)
         history.append(rendered)
-    # Old turns go away as a whole, so a tool result always stays with its call.
+    # Старые ходы диалога удаляются целиком, поэтому результат инструмента всегда остаётся при своём вызове.
     while len(history) > 1 and estimate_tokens([m for turn in history for m in turn]) > settings.history_token_budget:
         history.pop(0)
-    # The rule about tagged data is a part of the markup defence layer.
+    # Правило о данных в тегах — часть слоя защиты «разметка».
     prompt = SYSTEM_PROMPT if settings.defence_markup else SYSTEM_PROMPT.replace(DATA_RULE, "")
     return [{"role": "system", "content": prompt}] + [m for turn in history for m in turn]

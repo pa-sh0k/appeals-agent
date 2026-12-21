@@ -94,7 +94,7 @@ def respond(code: int, body: dict, replay: bool = False) -> JSONResponse:
 
 
 def public_state(state: dict) -> dict:
-    # The text that comes with tool calls is the reason for a step: the trace shows it, the dialogue does not.
+    # Текст, пришедший вместе с вызовами инструментов, — причина шага: он виден в трассировке, но не в диалоге.
     history = [{"role": m["role"], "text": m["content"]} for m in state["messages"]
                if m["role"] in ("user", "assistant") and m.get("content") and not m.get("tool_calls")]
     return {
@@ -129,7 +129,7 @@ def create_app(harness: Harness | None = None) -> FastAPI:
 
     @app.exception_handler(Exception)
     def internal(request: Request, exc: Exception):
-        # No stack trace goes to the client.
+        # Stack trace клиенту не отдаём.
         print(f"request {request.state.request_id}: {type(exc).__name__}: {exc}", flush=True)
         return respond(*fail(request.state.request_id, "internal", "Внутренняя ошибка сервиса. Повторите запрос позже."))
 
@@ -168,7 +168,7 @@ def create_app(harness: Harness | None = None) -> FastAPI:
 
     @app.get("/health")
     def health(request: Request):
-        store.load_state(harness.db, "")  # the database answers
+        store.load_state(harness.db, "")  # база отвечает
         return respond(200, {"status": "ok", "model": settings.llm_model, "request_id": request.state.request_id})
 
     @app.post("/sessions")
@@ -258,7 +258,7 @@ def create_app(harness: Harness | None = None) -> FastAPI:
             return {"trace": view} if view else None
         return read(request, authorization, work, "Сессия не найдена.")
 
-    # Mount last, so that the API routes keep their paths.
+    # Монтируем в последнюю очередь, чтобы маршруты API сохранили свои пути.
     if (UI_DIR / "index.html").is_file():
         app.mount("/", StaticFiles(directory=UI_DIR, html=True), name="ui")
 

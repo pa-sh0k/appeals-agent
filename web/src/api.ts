@@ -100,7 +100,7 @@ export class ApiError extends Error {
   }
 }
 
-// The page works as the demo operator: one of OPERATOR_TOKENS in .env.example.
+// Страница работает от имени демо-оператора: это один из OPERATOR_TOKENS в .env.example.
 const TOKEN = 'demo-token-1'
 
 async function request<T>(path: string, body?: unknown): Promise<T> {

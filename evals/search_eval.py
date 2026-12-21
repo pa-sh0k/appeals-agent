@@ -1,4 +1,4 @@
-"""Search check: recall@5 of kb_search on 25 questions. No model calls."""
+"""Проверка поиска: recall@5 для kb_search на 25 вопросах. Модель не вызывается."""
 from datetime import datetime
 from pathlib import Path
 
@@ -42,22 +42,23 @@ def main() -> None:
     plain = evaluate(str(DB), questions, use_category=False)
     a, b = summary(boosted), summary(plain)
     lines = [
-        "# Search check",
+        "# Проверка поиска",
         "",
-        f"Date: {datetime.now().isoformat(timespec='seconds')}. Questions: `evals/search_questions.yaml` ({a['total']}).",
-        "The search is SQLite FTS5 with BM25 on Russian stems. The category of the appeal gives a boost, not a filter.",
+        f"Дата: {datetime.now().isoformat(timespec='seconds')}. Вопросы: `evals/search_questions.yaml` ({a['total']}).",
+        "Поиск — SQLite FTS5 с ранжированием BM25 по основам русских слов. Категория обращения поднимает свои документы "
+        "в выдаче, но не отсекает остальные.",
         "",
-        f"| Search | recall@{K} | questions with a hit in top {K} | MRR |",
+        f"| Поиск | recall@{K} | Вопросов с попаданием в топ-{K} | MRR |",
         "|---|---|---|---|",
-        f"| With the category boost (as the agent searches) | {a['recall']:.2f} | {a['hit']}/{a['total']} | {a['mrr']:.2f} |",
-        f"| No category (`wide: true`) | {b['recall']:.2f} | {b['hit']}/{b['total']} | {b['mrr']:.2f} |",
+        f"| С учётом категории (так ищет агент) | {a['recall']:.2f} | {a['hit']}/{a['total']} | {a['mrr']:.2f} |",
+        f"| Без категории (`wide: true`) | {b['recall']:.2f} | {b['hit']}/{b['total']} | {b['mrr']:.2f} |",
         "",
-        "## Questions with a miss",
+        "## Вопросы с промахом",
         "",
     ]
     misses = [r for r in boosted if r["recall"] < 1]
-    lines += [f"- «{r['q']}»: expected {', '.join(r['expected'])}; top {K}: {', '.join(r['found']) or 'nothing'}"
-              for r in misses] or ["No misses with the category boost."]
+    lines += [f"- «{r['q']}»: ожидалось {', '.join(r['expected'])}; топ-{K}: {', '.join(r['found']) or 'пусто'}"
+              for r in misses] or ["С учётом категории промахов нет."]
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"recall@{K} with the category boost: {a['recall']:.2f} ({a['hit']}/{a['total']} hits, MRR {a['mrr']:.2f})")

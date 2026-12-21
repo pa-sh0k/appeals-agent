@@ -49,7 +49,7 @@ def _split(paragraph: str) -> list[str]:
         if cut < CHUNK_CHARS // 2:
             cut = paragraph.rfind(" ", 0, CHUNK_CHARS)
         if cut < 1:
-            cut = CHUNK_CHARS - 1  # no space at all: cut the text hard
+            cut = CHUNK_CHARS - 1  # пробелов нет совсем: режем текст как есть
         pieces.append(paragraph[:cut + 1].strip())
         paragraph = paragraph[cut + 1:].strip()
     return pieces + [paragraph]
